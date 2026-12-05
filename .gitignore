@@ -1,0 +1,12 @@
+# Runtime SQLite database files
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+
+# macOS metadata
+.DS_Store
