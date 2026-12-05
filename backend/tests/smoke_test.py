@@ -82,6 +82,7 @@ class SmokeTest(ContractAssertions, unittest.TestCase):
                 for example in (self.ex_e1, self.ex_e2, self.ex_e3, self.ex_e4,
                                 self.ex_e5, self.ex_e6, self.ex_e7):
                     example()
+                self.assert_rejection_before_body()
                 print("PASS: EX-E1 through EX-E7")
 
             with running_app(directory, db_path, frontend) as self.address:
@@ -94,6 +95,8 @@ class SmokeTest(ContractAssertions, unittest.TestCase):
                 print("PASS: preferences, session snapshots and statistics survived process restart")
 
                 self.ex_s6(saved_preferences)
+                self.error("GET", "/api/sessions/1", 404, "SESSION_NOT_FOUND",
+                           "Session 1 not found", {})
                 print("PASS: EX-S6 clears history and retains preferences")
         print("PASS: server processes stopped and temporary files removed")
 

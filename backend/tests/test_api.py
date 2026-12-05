@@ -1,4 +1,5 @@
 import copy
+import errno
 import http.client
 import json
 import socket
@@ -100,7 +101,12 @@ class ContractAssertions:
             body = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
         with self.connection() as connection:
-            connection.request(method, path, body=body, headers=headers, encode_chunked=encode_chunked)
+            try:
+                connection.request(method, path, body=body, headers=headers, encode_chunked=encode_chunked)
+            except OSError as exc:
+                if body is None or exc.errno not in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN):
+                    raise
+                # The server may finish an early rejection while the body is still being sent.
             with connection.getresponse() as response:
                 return response.status, response.headers, response.read()
 
@@ -300,6 +306,27 @@ class ContractAssertions:
         self.assertEqual(status, 405)
         self.assertEqual(headers["Allow"], "GET, HEAD")
 
+    def assert_rejection_before_body(self):
+        body = b"x" * (MAX_BODY_BYTES + 1)
+        for method, path, status, code in (
+            ("PUT", "/api/unknown", 404, "NOT_FOUND"),
+            ("POST", "/api/health", 405, "METHOD_NOT_ALLOWED"),
+            ("PUT", "/api/preferences", 413, "PAYLOAD_TOO_LARGE"),
+        ):
+            with self.connection() as connection:
+                connection.putrequest(method, path)
+                connection.putheader("Content-Length", str(len(body)))
+                connection.endheaders()
+                transport = connection.sock
+                with closing(http.client.HTTPResponse(transport, method=method)) as response:
+                    response.begin()
+                    self.assertEqual(response.status, status)
+                    transport.sendall(body)
+                    transport.shutdown(socket.SHUT_WR)
+                    self.assertEqual(response.headers["Connection"], "close")
+                    self.assertEqual(response.headers["Content-Type"], "application/json; charset=utf-8")
+                    self.assertEqual(json.loads(response.read())["error"]["code"], code)
+
 
 class QuietHandler(RequestHandler):
     def log_request(self, code="-", size="-"):
@@ -332,8 +359,10 @@ class TestAPI(ContractAssertions, unittest.TestCase):
             connection.sock = client
 
             def serve_request():
-                with peer:
+                try:
                     self.server.finish_request(peer, ("127.0.0.1", 0))
+                finally:
+                    self.server.shutdown_request(peer)
 
             worker = threading.Thread(target=serve_request)
             worker.start()
@@ -411,6 +440,21 @@ class TestAPI(ContractAssertions, unittest.TestCase):
         raw = json.dumps(dict(FIRST_SESSION, score="HUGE")).encode().replace(b'"HUGE"', b"9" * 5000)
         self.error("POST", "/api/sessions", 400, "VALIDATION_ERROR", body=raw)
 
+    def test_310_digit_integer_is_a_field_validation_error(self):
+        # A 310-digit integer overflows a float, but remains valid JSON.
+        digits = b"9" * 310
+        self.error(
+            "PUT", "/api/preferences", 400, "VALIDATION_ERROR", "Validation failed",
+            {"volume": "must be a number between 0.0 and 1.0"},
+            body=b'{"volume":' + digits + b"}",
+        )
+        snapshot = json.dumps(dict(FIRST_SESSION, score="HUGE")).encode("utf-8")
+        self.error(
+            "POST", "/api/sessions", 400, "VALIDATION_ERROR", "Validation failed",
+            {"score": "must be an integer between 0 and 999999999"},
+            body=snapshot.replace(b'"HUGE"', digits),
+        )
+
     def test_payload_limit_and_error_priority(self):
         exactly = b'{"volume":0.5}'.ljust(MAX_BODY_BYTES)
         invalid = b"x" * MAX_BODY_BYTES
@@ -428,6 +472,9 @@ class TestAPI(ContractAssertions, unittest.TestCase):
         self.ex_s1()
         self.error("POST", "/api/sessions", 400, "VALIDATION_ERROR", payload=dict(FIRST_SESSION, score=-1))
         self.ex_e4()
+
+    def test_rejection_responds_before_draining_request_body(self):
+        self.assert_rejection_before_body()
 
     def test_chunked_body_limit(self):
         exactly = b'{"volume":0.5}'.ljust(MAX_BODY_BYTES)

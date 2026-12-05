@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="cyber_cyan_pink">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Neon Shatter · 霓虹碎晶狂潮</title>
+  <link rel="stylesheet" href="./styles/main.css" />
+</head>
+<body>
+  <!-- Fullscreen Midnight Neon Physics Canvas -->
+  <canvas id="game-canvas" aria-label="Neon Shatter 霓虹碎晶狂潮物理画布"></canvas>
+
+  <!-- Lightweight Floating Glassmorphic HUD (never blocks main canvas play area) -->
+  <header class="hud-layer" aria-label="游戏状态栏">
+    <div class="hud-left">
+      <div class="glass-pill hud-wave-pill">
+        <div class="hud-wave-top">
+          <span id="hud-wave-value" class="hud-wave-value">WAVE 1</span>
+          <span id="hud-phase-badge" class="phase-badge phase-calm">铺垫期</span>
+        </div>
+        <div class="phase-progress-track" aria-hidden="true">
+          <div id="hud-phase-progress" class="phase-progress-fill phase-calm"></div>
+        </div>
+      </div>
+
+      <div class="glass-pill hud-metrics-pill">
+        <div class="metric-cell">
+          <span class="metric-label">得分</span>
+          <span id="hud-score-value" class="metric-value">0</span>
+        </div>
+        <div class="metric-divider" aria-hidden="true"></div>
+        <div class="metric-cell">
+          <span class="metric-label">本轮击碎</span>
+          <span id="hud-shattered-value" class="metric-value metric-value-accent">0</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Dynamic Combo & Fever Floating Badge -->
+    <div id="hud-combo-pill" class="hud-combo-pill" aria-live="polite">
+      <div class="combo-head">
+        <span id="hud-combo-value" class="combo-value">0</span>
+        <span class="combo-suffix">COMBO</span>
+        <span id="hud-combo-mult" class="combo-mult">×1</span>
+        <span id="hud-fever-tag" class="combo-fever-tag" hidden>FEVER</span>
+      </div>
+      <div class="combo-bar-track">
+        <div id="hud-combo-bar" class="combo-bar-fill"></div>
+      </div>
+    </div>
+
+    <!-- Top-right Action Controls -->
+    <nav class="hud-actions" aria-label="快捷操作">
+      <button id="btn-new-run" type="button" class="glass-btn" title="结算当前局次并开启新一轮">
+        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+          <path d="M3 3v5h5" />
+        </svg>
+        <span>新一轮</span>
+      </button>
+
+      <button id="btn-stats" type="button" class="glass-btn" title="打开战绩看板">
+        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 20h16" />
+          <path d="M7 16V10" />
+          <path d="M12 16V5" />
+          <path d="M17 16v-8" />
+        </svg>
+        <span>战绩看板</span>
+      </button>
+
+      <button id="btn-settings" type="button" class="glass-btn" title="主题与视听设置">
+        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="4" y1="6" x2="20" y2="6" />
+          <circle cx="9" cy="6" r="2" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <circle cx="15" cy="12" r="2" />
+          <line x1="4" y1="18" x2="20" y2="18" />
+          <circle cx="10" cy="18" r="2" />
+        </svg>
+        <span>设置</span>
+      </button>
+
+      <button id="btn-mute" type="button" class="glass-btn" title="一键切换静音" aria-pressed="false">
+        <svg id="icon-sound-on" class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+          <path d="M18.8 5.8a9 9 0 0 1 0 12.4" />
+        </svg>
+        <svg id="icon-sound-off" class="btn-icon is-hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <line x1="22" y1="9" x2="16" y2="15" />
+          <line x1="16" y1="9" x2="22" y2="15" />
+        </svg>
+        <span id="mute-label">音效</span>
+      </button>
+    </nav>
+  </header>
+
+  <!-- Central PVZ-Style Neon Wave Warning Banner (pointer-events: none) -->
+  <div id="wave-warning-banner" class="wave-warning-banner" aria-hidden="true" role="status" aria-live="assertive">
+    <div class="wave-warning-inner">
+      <div class="wave-warning-scanline" aria-hidden="true"></div>
+      <div id="wave-warning-subtitle" class="wave-warning-subtitle">WAVE 1 · SURGE INCOMING</div>
+      <div class="wave-warning-title">⚡ 一大波晶块正在来袭！</div>
+    </div>
+  </div>
+
+  <!-- Subtle Bottom Gesture Hint -->
+  <div id="gesture-hint" class="gesture-hint" aria-hidden="true">
+    <span><strong>短按</strong> 重击 Smash</span>
+    <span class="hint-dot">·</span>
+    <span><strong>拖动</strong> 激光切割 Slash</span>
+    <span class="hint-dot">·</span>
+    <span><strong>长按松开</strong> 蓄力冲击波 Shockwave</span>
+  </div>
+
+  <!-- Ephemeral Status Toast -->
+  <div id="ui-toast" class="ui-toast" role="status" aria-live="polite"></div>
+
+  <!-- Drawer Backdrop -->
+  <div id="drawer-backdrop" class="drawer-backdrop"></div>
+
+  <!-- Slide-over Stats Dashboard Drawer -->
+  <aside id="drawer-stats" class="drawer" aria-hidden="true" aria-label="个人解压战绩看板">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <h2 class="drawer-title">战绩看板</h2>
+        <span id="stats-sync-pill" class="sync-pill sync-ok">已连接本地库</span>
+      </div>
+      <button id="btn-close-stats" type="button" class="icon-close-btn" aria-label="关闭战绩看板">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <div id="stats-error" class="alert-banner" hidden></div>
+      <div id="stats-loading" class="loading-bar" hidden>正在同步最新战绩…</div>
+
+      <!-- Personal Records Grid -->
+      <section class="drawer-section">
+        <h3 class="section-heading">个人纪录</h3>
+        <div class="records-grid">
+          <div class="record-card record-card-primary">
+            <span class="record-label">累计击碎</span>
+            <span id="stat-total-shattered" class="record-value">0</span>
+          </div>
+          <div class="record-card record-card-secondary">
+            <span class="record-label">今日击碎</span>
+            <span id="stat-today-shattered" class="record-value">0</span>
+          </div>
+          <div class="record-card">
+            <span class="record-label">最高连击</span>
+            <span id="stat-best-combo" class="record-value">0</span>
+          </div>
+          <div class="record-card">
+            <span class="record-label">最高波次</span>
+            <span id="stat-best-wave" class="record-value">—</span>
+          </div>
+          <div class="record-card record-card-wide">
+            <span class="record-label">历史最高分</span>
+            <span id="stat-best-score" class="record-value">0</span>
+          </div>
+          <div class="record-card">
+            <span class="record-label">累计局次</span>
+            <span id="stat-total-sessions" class="record-value">0</span>
+          </div>
+          <div class="record-card">
+            <span class="record-label">累计时长</span>
+            <span id="stat-total-duration" class="record-value">0s</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Crystal Breakdown -->
+      <section class="drawer-section">
+        <h3 class="section-heading">四类晶块击碎分布</h3>
+        <div id="crystal-breakdown-bars" class="breakdown-list"></div>
+      </section>
+
+      <!-- Gesture Breakdown -->
+      <section class="drawer-section">
+        <h3 class="section-heading">三种破坏手势统计</h3>
+        <div id="gesture-breakdown-bars" class="breakdown-list"></div>
+      </section>
+
+      <!-- Recent Sessions List -->
+      <section class="drawer-section">
+        <div class="section-heading-row">
+          <h3 class="section-heading">近期解压局次</h3>
+          <span id="recent-sessions-count" class="section-count">0 局</span>
+        </div>
+        <div id="recent-sessions-empty" class="empty-state">
+          还没有保存的历史局次，击碎晶块完成一波或点击「新一轮」即可自动记录。
+        </div>
+        <div id="recent-sessions-list" class="sessions-list"></div>
+      </section>
+
+      <!-- Two-Step Clear History -->
+      <section class="drawer-section drawer-danger-zone">
+        <button id="btn-clear-history" type="button" class="danger-outline-btn">
+          清空历史战绩
+        </button>
+        <div id="clear-confirm-box" class="clear-confirm-box" hidden>
+          <p class="clear-confirm-text">确认清空全部历史战绩？（配色与音效偏好将保留）</p>
+          <div class="clear-confirm-actions">
+            <button id="btn-clear-confirm" type="button" class="danger-solid-btn">确认清空</button>
+            <button id="btn-clear-cancel" type="button" class="ghost-btn">取消</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Slide-over Preferences & Settings Drawer -->
+  <aside id="drawer-settings" class="drawer" aria-hidden="true" aria-label="偏好设置">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <h2 class="drawer-title">视觉与手感设置</h2>
+      </div>
+      <button id="btn-close-settings" type="button" class="icon-close-btn" aria-label="关闭设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- Theme Selector -->
+      <section class="drawer-section">
+        <h3 class="section-heading">霓虹配色主题</h3>
+        <div id="theme-selector-grid" class="theme-grid" role="group" aria-label="选择霓虹配色主题"></div>
+      </section>
+
+      <!-- Audio & Haptics Sliders -->
+      <section class="drawer-section">
+        <h3 class="section-heading">视听反馈</h3>
+
+        <div class="setting-row">
+          <div class="setting-row-text">
+            <span class="setting-title">Web Audio 合成音效</span>
+            <span class="setting-desc">零素材实时生成，随连击逐级升调</span>
+          </div>
+          <label class="neon-switch" aria-label="开启或关闭音效">
+            <input id="toggle-sound" type="checkbox" checked />
+            <span class="neon-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="slider-block">
+          <div class="slider-head">
+            <label for="slider-volume" class="setting-title">主音量</label>
+            <span id="value-volume" class="slider-readout">75%</span>
+          </div>
+          <input id="slider-volume" class="neon-slider" type="range" min="0" max="100" step="1" value="75" />
+        </div>
+
+        <div class="slider-block">
+          <div class="slider-head">
+            <label for="slider-shake" class="setting-title">屏震强度</label>
+            <span id="value-shake" class="slider-readout">70%</span>
+          </div>
+          <input id="slider-shake" class="neon-slider" type="range" min="0" max="100" step="1" value="70" />
+        </div>
+      </section>
+
+      <!-- Compact Reference Legend -->
+      <section class="drawer-section">
+        <h3 class="section-heading">手势与晶块图鉴</h3>
+        <div class="legend-grid">
+          <div class="legend-item">
+            <span class="legend-title">短按 · 重击砸碎</span>
+            <span class="legend-desc">3 HP 单体破甲，专克重装晶核</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-title">拖动 · 激光切割</span>
+            <span class="legend-desc">发光轨迹连切，瞬间收割轻脆晶片</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-title">长按 · 蓄力冲击波</span>
+            <span class="legend-desc">收束能量环，松手大范围清场轰飞</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-title">连锁爆破核 Nova Core</span>
+            <span class="legend-desc">1 HP 击碎即引爆 220px 多米诺连锁</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

@@ -4,6 +4,8 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
@@ -40,6 +42,8 @@ SESSION_PREFIX = "/api/sessions/"
 SESSION_ROUTES = {"GET": "_session", "PUT": "_update_session"}
 CONTENT_LENGTH = re.compile(r"[0-9]+")
 CHUNK_SIZE = re.compile(rb"[0-9a-fA-F]+")
+REJECTION_DRAIN_LIMIT = 2 * MAX_BODY_BYTES
+REJECTION_DRAIN_TIMEOUT = 0.25
 
 
 class Server(ThreadingHTTPServer):
@@ -54,6 +58,8 @@ class Server(ThreadingHTTPServer):
 class RequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 10
+    _body_consumed = False
+    _drain_rejected_body = False
 
     def __getattr__(self, name):
         # BaseHTTPRequestHandler looks up do_<method> for every valid request.
@@ -88,6 +94,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._json(code, exc.payload)
 
     def _headers(self, status, content_type, length, *, no_store=False, allow=None):
+        headers = getattr(self, "headers", None)
+        if status >= 400 and headers is not None and not self._body_consumed:
+            self._drain_rejected_body = (
+                headers.get("Content-Length", "0").strip().lstrip("0") != ""
+                or "Transfer-Encoding" in headers
+            )
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(length))
@@ -97,6 +109,33 @@ class RequestHandler(BaseHTTPRequestHandler):
         if allow is not None:
             self.send_header("Allow", allow)
         self.end_headers()
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            if self._drain_rejected_body:
+                self._finish_rejected_request()
+
+    def _finish_rejected_request(self):
+        # Send FIN after the response, then briefly discard in-flight request
+        # bytes so closing with an unread receive queue does not reset TCP.
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            deadline = time.monotonic() + REJECTION_DRAIN_TIMEOUT
+            remaining = REJECTION_DRAIN_LIMIT
+            while remaining:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    break
+                self.connection.settimeout(timeout)
+                chunk = self.connection.recv(min(remaining, 8192))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            # The peer may have already disconnected or stopped sending.
+            pass
 
     def _json(self, status, payload, *, allow=None):
         encoded = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode("utf-8")
@@ -126,7 +165,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._method_not_allowed(path, route)
             return
         if self.command in ("POST", "PUT"):
-            params += (parse_json(self._read_body()),)
+            body = self._read_body()
+            self._body_consumed = True
+            params += (parse_json(body),)
         elif path == "/api/sessions" and self.command == "GET":
             params = (session_limit(query),)
         status, response = getattr(self, route[self.command])(*params)
