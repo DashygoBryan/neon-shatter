@@ -1,23 +1,39 @@
+import json
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime
 
-from .db import get_connection, transaction, utc_timestamp
-from .validation import APIError, PREFERENCE_FIELDS, SESSION_RANGES, invalid_fields
+from . import catalog
+from .db import get_connection, seed_colony, transaction, utc_timestamp
+from .validation import APIError, MISSION_FIELDS, PREFERENCE_FIELDS, parse_json
 
 
-CRYSTAL_COLUMNS = {
-    "glass_shard": "shattered_glass",
-    "prism_block": "shattered_prism",
-    "titan_core": "shattered_titan",
-    "nova_core": "shattered_nova",
+MAX_SQLITE_INTEGER = 9223372036854775807
+MISSION_JSON_FIELDS = ("first_clear_rewards", "total_rewards", "crystals", "gestures")
+UPGRADE_ERRORS = {
+    "MAX_LEVEL_REACHED": "Facility {facility_id} has already reached max level",
+    "PREREQUISITE_NOT_MET": "Upgrade prerequisites are not met for {facility_id}",
+    "INSUFFICIENT_RESOURCES": "Insufficient resources to upgrade {facility_id}",
 }
-GESTURE_COLUMNS = {
-    "smash": "gesture_smash",
-    "slash": "gesture_slash",
-    "shockwave": "gesture_shockwave",
-}
-SESSION_FIELDS = ("theme", *SESSION_RANGES)
-SESSION_METADATA = ("id", "client_session_id", "played_date", "created_at", "updated_at")
+
+
+def checked_add(value, delta):
+    result = value + delta
+    if not 0 <= result <= MAX_SQLITE_INTEGER:
+        raise OverflowError("Colony counter is outside the SQLite integer range")
+    return result
+
+
+def encode_object(value):
+    if not isinstance(value, dict):
+        raise ValueError("Expected a JSON object")
+    return json.dumps(value, allow_nan=False, separators=(",", ":"))
+
+
+def decode_object(value):
+    try:
+        return parse_json(value.encode("utf-8"))
+    except APIError as exc:
+        raise ValueError("Stored JSON must be a valid object") from exc
 
 
 def preferences_response(row):
@@ -26,31 +42,111 @@ def preferences_response(row):
     return result
 
 
-def group_response(row, columns):
-    return {name: row[column] for name, column in columns.items()}
+def module_response(row):
+    return {
+        "schema_version": row["schema_version"],
+        "state": decode_object(row["state_json"]),
+        "updated_at": row["updated_at"],
+    }
 
 
-def session_response(row):
-    result = {name: row[name] for name in (*SESSION_METADATA, *SESSION_FIELDS)}
-    result["crystals"] = group_response(row, CRYSTAL_COLUMNS)
-    result["gestures"] = group_response(row, GESTURE_COLUMNS)
+def mission_response(row):
+    result = dict(row)
+    for field in MISSION_JSON_FIELDS:
+        result[field] = decode_object(result.pop(field + "_json"))
+    decode_object(result.pop("metadata_json"))
+    for field in ("cleared", "first_clear_awarded"):
+        result[field] = bool(result[field])
     return result
 
 
-def session_values(data):
-    values = {name: data[name] for name in SESSION_FIELDS}
-    for group, columns in (("crystals", CRYSTAL_COLUMNS), ("gestures", GESTURE_COLUMNS)):
-        values.update({column: data[group][name] for name, column in columns.items()})
-    return values
+def facility_levels(connection):
+    return dict(connection.execute("SELECT facility_id, level FROM colony_facilities"))
 
 
-def find_session(connection, session_id):
-    row = connection.execute(
-        "SELECT * FROM sessions WHERE id = ?", (session_id,)
-    ).fetchone()
-    if row is None:
-        raise APIError(404, "SESSION_NOT_FOUND", f"Session {session_id} not found")
-    return row
+def resource_ledger(connection):
+    return {
+        row["resource_id"]: dict(row)
+        for row in connection.execute("SELECT * FROM colony_resources ORDER BY resource_id")
+    }
+
+
+def sector_progress(connection):
+    return {
+        row["sector_id"]: dict(row)
+        for row in connection.execute("SELECT * FROM sector_progress")
+    }
+
+
+def evaluate_upgrade(facility_id, levels, resources, sectors):
+    balances = {rid: row["amount"] for rid, row in resources.items()}
+    cleared = {sid for sid, row in sectors.items() if row["cleared"]}
+    return catalog.evaluate_facility_upgrade(facility_id, levels, cleared, balances)
+
+
+def colony_state(connection, today=None):
+    if today is None:
+        today = datetime.now().date().isoformat()
+    resources = resource_ledger(connection)
+    facility_rows = {
+        row["facility_id"]: row for row in connection.execute("SELECT * FROM colony_facilities")
+    }
+    levels = {fid: row["level"] for fid, row in facility_rows.items()}
+    progress = sector_progress(connection)
+    facilities = []
+    for facility in sorted(catalog.FACILITIES.values(), key=lambda entry: entry["display_order"]):
+        fid = facility["id"]
+        row = facility_rows[fid]
+        status = evaluate_upgrade(fid, levels, resources, progress)
+        del status["details"]
+        facilities.append({
+            "facility_id": fid,
+            "level": row["level"],
+            "max_level": facility["max_level"],
+            **status,
+            "state": decode_object(row["state_json"]),
+            "updated_at": row["updated_at"],
+        })
+    sectors = []
+    for sector in sorted(catalog.SECTORS.values(), key=lambda entry: entry["order"]):
+        entry = progress[sector["id"]]
+        for field in ("unlocked", "cleared", "first_clear_claimed"):
+            entry[field] = bool(entry[field])
+        sectors.append(entry)
+
+    stats = dict(connection.execute(
+        """
+        SELECT COUNT(*) AS total_missions,
+               COALESCE(SUM(cleared), 0) AS total_clears,
+               COALESCE(SUM(shattered_total), 0) AS total_shattered,
+               (SELECT COALESCE(SUM(shattered_total), 0) FROM mission_runs
+                WHERE played_date = ?) AS today_shattered,
+               COALESCE(MAX(score), 0) AS best_score,
+               COALESCE(MAX(max_combo), 0) AS best_combo
+        FROM mission_runs
+        """,
+        (today,),
+    ).fetchone())
+    stats.update(
+        sectors_cleared=sum(sector["cleared"] for sector in sectors),
+        total_sectors=len(sectors),
+        total_stars=sum(sector["best_stars"] for sector in sectors),
+        max_stars=sum(len(sector["star_thresholds"]) for sector in catalog.SECTORS.values()),
+        today_date=today,
+    )
+    return {
+        "colony_level": sum(levels[fid] for fid in catalog.FACILITIES),
+        "max_colony_level": sum(facility["max_level"] for facility in catalog.FACILITIES.values()),
+        "resources": resources,
+        "facilities": facilities,
+        "computed_modifiers": catalog.compute_modifiers(levels),
+        "sectors": sectors,
+        "modules": {
+            row["module_id"]: module_response(row)
+            for row in connection.execute("SELECT * FROM colony_modules ORDER BY module_id")
+        },
+        "stats": stats,
+    }
 
 
 class Repository:
@@ -83,83 +179,222 @@ class Repository:
             row = connection.execute("SELECT * FROM preferences WHERE id = 1").fetchone()
             return preferences_response(row)
 
-    def create_session(self, data):
+    def get_colony_state(self):
+        with closing(get_connection(self.db_path)) as connection, transaction(connection):
+            return colony_state(connection)
+
+    def upgrade_facility(self, facility_id):
         with closing(get_connection(self.db_path)) as connection, transaction(connection, write=True):
-            now = datetime.now(timezone.utc).astimezone()
+            if facility_id not in catalog.FACILITIES:
+                raise APIError(
+                    404, "FACILITY_NOT_FOUND", f"Facility {facility_id} not found",
+                    {"facility_id": facility_id},
+                )
+
+            levels = facility_levels(connection)
+            resources = resource_ledger(connection)
+            status = evaluate_upgrade(facility_id, levels, resources, sector_progress(connection))
+            reason = status["upgrade_block_reason"]
+            if reason:
+                raise APIError(
+                    409, reason, UPGRADE_ERRORS[reason].format(facility_id=facility_id), status["details"]
+                )
+
+            timestamp = utc_timestamp()
+            cost = status["next_level_cost"]
+            for resource_id, required in cost.items():
+                row = resources[resource_id]
+                connection.execute(
+                    """
+                    UPDATE colony_resources SET amount = ?, total_spent = ?, updated_at = ?
+                    WHERE resource_id = ?
+                    """,
+                    (
+                        checked_add(row["amount"], -required),
+                        checked_add(row["total_spent"], required),
+                        timestamp, resource_id,
+                    ),
+                )
+            previous_level = levels[facility_id]
+            new_level = checked_add(previous_level, 1)
+            connection.execute(
+                "UPDATE colony_facilities SET level = ?, updated_at = ? WHERE facility_id = ?",
+                (new_level, timestamp, facility_id),
+            )
+            return {
+                "facility_id": facility_id,
+                "previous_level": previous_level,
+                "new_level": new_level,
+                "spent": cost,
+                "colony_state": colony_state(connection),
+            }
+
+    def create_mission(self, data):
+        with closing(get_connection(self.db_path)) as connection, transaction(connection, write=True):
+            sector_id = data["sector_id"]
+            sector = catalog.SECTORS.get(sector_id)
+            if sector is None:
+                raise APIError(
+                    404, "SECTOR_NOT_FOUND", f"Sector {sector_id} not found", {"sector_id": sector_id}
+                )
+            run_id = data["client_run_id"]
+            if connection.execute(
+                "SELECT 1 FROM mission_runs WHERE client_run_id = ?", (run_id,)
+            ).fetchone():
+                raise APIError(
+                    409, "DUPLICATE_RUN", "Mission with this client_run_id already exists",
+                    {"client_run_id": run_id},
+                )
+            progress = connection.execute(
+                "SELECT * FROM sector_progress WHERE sector_id = ?", (sector_id,)
+            ).fetchone()
+            if not progress["unlocked"]:
+                raise APIError(
+                    403, "SECTOR_LOCKED", f"Sector {sector_id} is locked", {"sector_id": sector_id}
+                )
+
+            modifiers = catalog.compute_modifiers(facility_levels(connection))
+            outcome = catalog.compute_mission_settlement(
+                sector_id, data["crystals"], data["shattered_total"], data["fever_shattered"], modifiers
+            )
+            cleared = outcome["cleared"]
+            first_clear = cleared and not progress["first_clear_claimed"]
+            first_clear_rewards = sector["first_clear_rewards"] if first_clear else {}
+            energy = outcome["mission_energy"]
+            total_rewards = {"energy": energy}
+            for resource_id, amount in first_clear_rewards.items():
+                total_rewards[resource_id] = checked_add(total_rewards.get(resource_id, 0), amount)
+
+            now = datetime.now().astimezone()
             timestamp = utc_timestamp(now)
-            values = session_values(data)
+            today = now.date().isoformat()
+            resources = resource_ledger(connection)
+            for resource_id, reward in total_rewards.items():
+                row = resources[resource_id]
+                connection.execute(
+                    """
+                    UPDATE colony_resources SET amount = ?, total_earned = ?, updated_at = ?
+                    WHERE resource_id = ?
+                    """,
+                    (
+                        checked_add(row["amount"], reward),
+                        checked_add(row["total_earned"], reward),
+                        timestamp, resource_id,
+                    ),
+                )
+            stars = outcome["stars"]
+            connection.execute(
+                """
+                UPDATE sector_progress
+                SET cleared = ?, first_clear_claimed = ?, best_energy = ?, best_score = ?,
+                    best_stars = ?, clear_count = ?, attempt_count = ?, updated_at = ?
+                WHERE sector_id = ?
+                """,
+                (
+                    cleared or progress["cleared"], first_clear or progress["first_clear_claimed"],
+                    max(progress["best_energy"], energy), max(progress["best_score"], data["score"]),
+                    max(progress["best_stars"], stars),
+                    checked_add(progress["clear_count"], cleared),
+                    checked_add(progress["attempt_count"], 1), timestamp, sector_id,
+                ),
+            )
+
+            unlocked = []
+            next_sector_id = sector["next_sector_id"]
+            if first_clear and next_sector_id is not None:
+                cursor = connection.execute(
+                    """
+                    UPDATE sector_progress SET unlocked = 1, updated_at = ?
+                    WHERE sector_id = ? AND unlocked = 0
+                    """,
+                    (timestamp, next_sector_id),
+                )
+                if cursor.rowcount:
+                    unlocked.append(next_sector_id)
+
+            values = {name: data[name] for name in MISSION_FIELDS}
             values.update(
-                client_session_id=data["client_session_id"],
-                played_date=now.date().isoformat(),
+                outcome,
+                first_clear_awarded=first_clear,
+                first_clear_rewards_json=encode_object(first_clear_rewards),
+                total_rewards_json=encode_object(total_rewards),
+                crystals_json=encode_object(data["crystals"]),
+                gestures_json=encode_object(data["gestures"]),
+                metadata_json=encode_object({}),
+                played_date=today,
                 created_at=timestamp,
-                updated_at=timestamp,
             )
             columns = ", ".join(values)
             placeholders = ", ".join("?" for _ in values)
             cursor = connection.execute(
-                f"INSERT INTO sessions ({columns}) VALUES ({placeholders}) "
-                "ON CONFLICT(client_session_id) DO NOTHING",
-                tuple(values.values()),
+                f"INSERT INTO mission_runs ({columns}) VALUES ({placeholders})", tuple(values.values())
             )
-            if cursor.rowcount == 0:
-                raise APIError(
-                    409, "DUPLICATE_SESSION", "Session with this client_session_id already exists",
-                    {"client_session_id": data["client_session_id"]},
-                )
-            return session_response(find_session(connection, cursor.lastrowid))
+            mission = connection.execute(
+                "SELECT * FROM mission_runs WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+            return {
+                "mission": mission_response(mission),
+                "settlement": {
+                    "target_energy": sector["target_energy"],
+                    "newly_cleared": cleared and not progress["cleared"],
+                    "unlocked_sector_ids": unlocked,
+                    "new_best_energy": energy > progress["best_energy"],
+                    "new_best_stars": stars > progress["best_stars"],
+                },
+                "colony_state": colony_state(connection, today),
+            }
 
-    def get_session(self, session_id):
-        with closing(get_connection(self.db_path)) as connection:
-            return session_response(find_session(connection, session_id))
-
-    def update_session(self, session_id, data):
-        with closing(get_connection(self.db_path)) as connection, transaction(connection, write=True):
-            row = find_session(connection, session_id)
-            if data.get("client_session_id", row["client_session_id"]) != row["client_session_id"]:
-                raise invalid_fields({"client_session_id": "must match the existing client_session_id"})
-            values = session_values(data)
-            values["updated_at"] = max(utc_timestamp(), row["created_at"])
-            assignments = ", ".join(f"{name} = ?" for name in values)
-            connection.execute(
-                f"UPDATE sessions SET {assignments} WHERE id = ?",
-                (*values.values(), session_id),
-            )
-            return session_response(find_session(connection, session_id))
-
-    def list_sessions(self, limit):
+    def list_missions(self, limit=10, sector_id=None):
+        where = " WHERE sector_id = ?" if sector_id is not None else ""
+        parameters = (sector_id,) if sector_id is not None else ()
         with closing(get_connection(self.db_path)) as connection, transaction(connection):
-            total = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            total = connection.execute("SELECT COUNT(*) FROM mission_runs" + where, parameters)
             rows = connection.execute(
-                "SELECT * FROM sessions ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)
-            ).fetchall()
-        return {"items": [session_response(row) for row in rows], "total": total, "limit": limit}
+                "SELECT * FROM mission_runs" + where + " ORDER BY created_at DESC, id DESC LIMIT ?",
+                (*parameters, limit),
+            )
+            return {
+                "items": [mission_response(row) for row in rows],
+                "total": total.fetchone()[0],
+                "limit": limit,
+                "sector_id": sector_id,
+            }
 
-    def delete_sessions(self):
+    def reset_colony(self):
         with closing(get_connection(self.db_path)) as connection, transaction(connection, write=True):
-            return {"deleted_count": connection.execute("DELETE FROM sessions").rowcount}
+            deleted_missions = connection.execute("DELETE FROM mission_runs").rowcount
+            for table in ("colony_resources", "colony_facilities", "colony_modules", "sector_progress"):
+                connection.execute(f"DELETE FROM {table}")
+            seed_colony(connection, utc_timestamp())
+            return {
+                "reset": True,
+                "deleted_missions": deleted_missions,
+                "colony_state": colony_state(connection),
+            }
 
-    def summary(self):
-        today = datetime.now().date().isoformat()
-        counters = (*CRYSTAL_COLUMNS.values(), *GESTURE_COLUMNS.values())
-        totals = ", ".join(f"COALESCE(SUM({name}), 0) AS {name}" for name in counters)
+    def get_module_state(self, module_id):
         with closing(get_connection(self.db_path)) as connection:
             row = connection.execute(
-                f"""
-                SELECT COUNT(*) AS total_sessions,
-                       COALESCE(SUM(shattered_total), 0) AS total_shattered,
-                       (SELECT COALESCE(SUM(shattered_total), 0)
-                        FROM sessions WHERE played_date = ?) AS today_shattered,
-                       COALESCE(SUM(duration_sec), 0) AS total_duration_sec,
-                       COALESCE(MAX(score), 0) AS best_score,
-                       COALESCE(MAX(max_combo), 0) AS best_combo,
-                       COALESCE(MAX(max_wave), 0) AS best_wave,
-                       {totals}
-                FROM sessions
-                """,
-                (today,),
+                "SELECT * FROM colony_modules WHERE module_id = ?", (module_id,)
             ).fetchone()
-        result = dict(row)
-        result["crystals"] = {name: result.pop(column) for name, column in CRYSTAL_COLUMNS.items()}
-        result["gestures"] = {name: result.pop(column) for name, column in GESTURE_COLUMNS.items()}
-        result["today_date"] = today
-        return result
+            return module_response(row) if row is not None else None
+
+    def upsert_module_state(self, module_id, state, *, schema_version=1):
+        with closing(get_connection(self.db_path)) as connection, transaction(connection, write=True):
+            encoded = encode_object(state)
+            timestamp = utc_timestamp()
+            connection.execute(
+                """
+                INSERT INTO colony_modules (module_id, schema_version, state_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(module_id) DO UPDATE SET
+                    schema_version = excluded.schema_version,
+                    state_json = excluded.state_json,
+                    updated_at = excluded.updated_at
+                """,
+                (module_id, schema_version, encoded, timestamp),
+            )
+            row = connection.execute(
+                "SELECT * FROM colony_modules WHERE module_id = ?", (module_id,)
+            ).fetchone()
+            return module_response(row)

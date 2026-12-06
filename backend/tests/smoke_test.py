@@ -11,7 +11,15 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from backend.config import ROOT
-from backend.tests.test_api import ContractAssertions, make_frontend
+from backend.tests.test_api import (
+    ContractAssertions,
+    LEGACY_PREFERENCES,
+    LEGACY_SESSION_ID,
+    LEGACY_TIMESTAMP,
+    UPDATED_PREFERENCES,
+    make_frontend,
+    make_legacy_db,
+)
 
 
 @contextmanager
@@ -52,54 +60,66 @@ def running_app(directory, db_path, frontend):
 
 
 class SmokeTest(ContractAssertions, unittest.TestCase):
-    def run_smoke(self):
-        with tempfile.TemporaryDirectory(prefix="neon-shatter-") as temp:
+    def smoke_fresh_database(self, directory, frontend):
+        db_path = directory / "data" / "neon_shatter.db"
+        self.assertFalse(db_path.parent.exists())
+
+        with running_app(directory, db_path, frontend) as self.address:
+            with closing(sqlite3.connect(db_path)) as connection:
+                self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            saved_preferences, missions = self.run_contract_chain()
+            self.assert_static()
+            self.assert_rejection_before_body()
+            print("PASS A1 · Empty database, V2 contract examples, and same-origin HTTP")
+
+        with running_app(directory, db_path, frontend) as self.address:
+            self.ex_h1()
+            state = self.state()
+            self.assertEqual(state["colony_level"], 5)
+            self.assert_balance(state, 561, 971, 410)
+            self.assertIs(state["sectors"][1]["unlocked"], True)
+            self.assertEqual(self.preferences("GET", UPDATED_PREFERENCES),
+                             saved_preferences)
+            self.ex_m4(missions)
+            print("PASS A2 · Colony, preferences, and mission history survived restart")
+
+            self.ex_r1(saved_preferences)
+            print("PASS A3 · Reset recovered the initial colony and retained preferences")
+
+    def smoke_legacy_database(self, directory, frontend):
+        db_path = directory / "legacy" / "neon_shatter.db"
+        make_legacy_db(db_path)
+        with closing(sqlite3.connect(db_path)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+            session = connection.execute(
+                "SELECT * FROM sessions WHERE client_session_id = ?", (LEGACY_SESSION_ID,)
+            ).fetchone()
+            self.assertIsNotNone(session)
+
+        with running_app(directory, db_path, frontend) as self.address:
+            self.ex_h1()
+            preferences = self.preferences("GET", LEGACY_PREFERENCES)
+            self.assertEqual(preferences["updated_at"], LEGACY_TIMESTAMP)
+            self.ex_c2()
+            history, _ = self.api("GET", "/api/missions", 200)
+            self.assertEqual(history, {"items": [], "total": 0, "limit": 10, "sector_id": None})
+            with closing(sqlite3.connect(db_path)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(connection.execute(
+                    "SELECT * FROM sessions WHERE client_session_id = ?", (LEGACY_SESSION_ID,)
+                ).fetchone(), session)
+            print("PASS B · V1 database migrated and retained the original preferences and session")
+
+    def test_smoke(self):
+        with tempfile.TemporaryDirectory(prefix="neon-shatter-v2-") as temp:
             directory = Path(temp)
-            db_path = directory / "data" / "neon_shatter.db"
             frontend = directory / "frontend"
             make_frontend(frontend)
-            self.assertFalse(db_path.parent.exists())
-
-            with running_app(directory, db_path, frontend) as self.address:
-                self.ex_h1()
-                self.ex_p1()
-                with closing(sqlite3.connect(db_path)) as connection:
-                    self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-                    self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
-                    names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
-                    self.assertTrue({"sessions", "preferences", "idx_sessions_created_at",
-                                     "idx_sessions_played_date"} <= names)
-                self.assert_static()
-                print("PASS: empty database migration, EX-H1, EX-P1 and same-origin static files")
-
-                saved_preferences = self.ex_p2()
-                first = self.ex_s2(self.ex_s1())
-                second = self.ex_s3()
-                self.ex_s4(first, second)
-                summary = self.ex_s5(first, second)
-                print("PASS: EX-P2 and EX-S1 through EX-S5")
-
-                for example in (self.ex_e1, self.ex_e2, self.ex_e3, self.ex_e4,
-                                self.ex_e5, self.ex_e6, self.ex_e7):
-                    example()
-                self.assert_rejection_before_body()
-                print("PASS: EX-E1 through EX-E7")
-
-            with running_app(directory, db_path, frontend) as self.address:
-                self.ex_h1()
-                self.assertEqual(self.api("GET", "/api/preferences", 200)[0], saved_preferences)
-                self.ex_s4(first, second)
-                restarted = self.ex_s5(first, second)
-                if summary["today_date"] == restarted["today_date"]:
-                    self.assertEqual(restarted, summary)
-                print("PASS: preferences, session snapshots and statistics survived process restart")
-
-                self.ex_s6(saved_preferences)
-                self.error("GET", "/api/sessions/1", 404, "SESSION_NOT_FOUND",
-                           "Session 1 not found", {})
-                print("PASS: EX-S6 clears history and retains preferences")
-        print("PASS: server processes stopped and temporary files removed")
+            self.smoke_fresh_database(directory, frontend)
+            self.smoke_legacy_database(directory, frontend)
+        print("PASS · Server processes stopped and temporary files removed")
 
 
 if __name__ == "__main__":
-    SmokeTest().run_smoke()
+    unittest.main()

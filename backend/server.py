@@ -5,22 +5,25 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
+from . import catalog
 from .repository import Repository
 from .validation import (
     APIError,
+    CATALOG_ID_PATTERN,
     MAX_BODY_BYTES,
-    MAX_SESSION_ID,
-    bounded_positive_decimal,
     invalid_json,
+    mission_query,
     parse_json,
-    session_limit,
+    validate_action,
+    validate_mission,
+    validate_no_query,
     validate_preferences,
-    validate_session,
 )
 
 
@@ -35,11 +38,20 @@ MIME_TYPES = {
 API_ROUTES = {
     "/api/health": {"GET": "_health"},
     "/api/preferences": {"GET": "_preferences", "PUT": "_update_preferences"},
-    "/api/sessions": {"GET": "_sessions", "POST": "_create_session", "DELETE": "_delete_sessions"},
-    "/api/stats/summary": {"GET": "_summary"},
+    "/api/colony/catalog": {"GET": "_catalog"},
+    "/api/colony/state": {"GET": "_colony_state"},
+    "/api/colony/reset": {"POST": "_reset_colony"},
+    "/api/missions": {"GET": "_missions", "POST": "_create_mission"},
 }
-SESSION_PREFIX = "/api/sessions/"
-SESSION_ROUTES = {"GET": "_session", "PUT": "_update_session"}
+UPGRADE_PATH = re.compile(rf"/api/colony/facilities/({CATALOG_ID_PATTERN})/upgrade")
+UPGRADE_ROUTE = {"POST": "_upgrade_facility"}
+BODY_VALIDATORS = {
+    "_update_preferences": validate_preferences,
+    "_create_mission": validate_mission,
+    "_upgrade_facility": validate_action,
+    "_reset_colony": validate_action,
+}
+INVALID_PERCENT_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
 CONTENT_LENGTH = re.compile(r"[0-9]+")
 CHUNK_SIZE = re.compile(rb"[0-9a-fA-F]+")
 REJECTION_DRAIN_LIMIT = 2 * MAX_BODY_BYTES
@@ -70,7 +82,8 @@ class RequestHandler(BaseHTTPRequestHandler):
     def _dispatch(self):
         # The response closes the connection, including when a body is rejected unread.
         self.close_connection = True
-        path, _, query = self.path.partition("?")
+        # Use the raw target because the HTTP parser may collapse leading slashes.
+        path, _, query = self.requestline.split()[1].partition("?")
         try:
             if path == "/api" or path.startswith("/api/"):
                 self._api(path, query)
@@ -80,10 +93,24 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._json(exc.status, exc.payload)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", None)
+            # Python 3.9 exposes the SQLite message but has no error-code attribute.
+            busy = (code is not None and (code & 0xFF) in (5, 6)) or str(exc).startswith(
+                ("database is locked", "database table is locked", "database schema is locked")
+            )
+            if busy:
+                error = APIError(503, "DATABASE_BUSY", "Database is busy")
+                self._json(error.status, error.payload)
+            else:
+                self._internal_error()
         except Exception:
-            logging.exception("Request processing failed")
-            exc = APIError(500, "INTERNAL_ERROR", "Internal server error")
-            self._json(exc.status, exc.payload)
+            self._internal_error()
+
+    def _internal_error(self):
+        logging.exception("Request processing failed")
+        exc = APIError(500, "INTERNAL_ERROR", "Internal server error")
+        self._json(exc.status, exc.payload)
 
     def send_error(self, code, message=None, explain=None):
         # Preserve the JSON envelope for errors raised by the HTTP parser itself.
@@ -97,7 +124,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         headers = getattr(self, "headers", None)
         if status >= 400 and headers is not None and not self._body_consumed:
             self._drain_rejected_body = (
-                headers.get("Content-Length", "0").strip().lstrip("0") != ""
+                any(value.strip().lstrip("0") for value in headers.get_all("Content-Length", []))
                 or "Transfer-Encoding" in headers
             )
         self.send_response(status)
@@ -154,23 +181,31 @@ class RequestHandler(BaseHTTPRequestHandler):
     def _api(self, path, query):
         route = API_ROUTES.get(path)
         params = ()
-        if path.startswith(SESSION_PREFIX):
-            session_id = bounded_positive_decimal(path[len(SESSION_PREFIX):], MAX_SESSION_ID)
-            if session_id is not None:
-                route = SESSION_ROUTES
-                params = (session_id,)
+        upgrade = UPGRADE_PATH.fullmatch(path)
+        if upgrade:
+            route = UPGRADE_ROUTE
+            params = (upgrade[1],)
         if route is None:
             raise APIError(404, "NOT_FOUND", "API endpoint not found")
         if self.command not in route:
             self._method_not_allowed(path, route)
             return
-        if self.command in ("POST", "PUT"):
+
+        handler = route[self.command]
+        validator = BODY_VALIDATORS.get(handler)
+        if validator is not None:
             body = self._read_body()
             self._body_consumed = True
-            params += (parse_json(body),)
-        elif path == "/api/sessions" and self.command == "GET":
-            params = (session_limit(query),)
-        status, response = getattr(self, route[self.command])(*params)
+            action = validator is validate_action
+            data = parse_json(body, allow_empty=action)
+            validator(data)
+            if not action:
+                params = (data,)
+        if handler == "_missions":
+            params = mission_query(query)
+        else:
+            validate_no_query(query)
+        status, response = getattr(self, handler)(*params)
         self._json(status, response)
 
     def _read_body(self):
@@ -180,6 +215,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             if lengths or len(encodings) != 1 or encodings[0].strip().lower() != "chunked":
                 raise invalid_json()
             return self._read_chunked()
+        if not lengths:
+            return b""
         if len(lengths) != 1 or not CONTENT_LENGTH.fullmatch(lengths[0].strip()):
             raise invalid_json()
         digits = lengths[0].strip().lstrip("0") or "0"
@@ -234,28 +271,25 @@ class RequestHandler(BaseHTTPRequestHandler):
         return 200, self.server.repository.get_preferences()
 
     def _update_preferences(self, data):
-        validate_preferences(data)
         return 200, self.server.repository.update_preferences(data)
 
-    def _sessions(self, limit):
-        return 200, self.server.repository.list_sessions(limit)
+    def _catalog(self):
+        return 200, catalog.get_catalog()
 
-    def _create_session(self, data):
-        validate_session(data, creating=True)
-        return 201, self.server.repository.create_session(data)
+    def _colony_state(self):
+        return 200, self.server.repository.get_colony_state()
 
-    def _session(self, session_id):
-        return 200, self.server.repository.get_session(session_id)
+    def _upgrade_facility(self, facility_id):
+        return 200, self.server.repository.upgrade_facility(facility_id)
 
-    def _update_session(self, session_id, data):
-        validate_session(data, creating=False)
-        return 200, self.server.repository.update_session(session_id, data)
+    def _reset_colony(self):
+        return 200, self.server.repository.reset_colony()
 
-    def _delete_sessions(self):
-        return 200, self.server.repository.delete_sessions()
+    def _missions(self, limit, sector_id):
+        return 200, self.server.repository.list_missions(limit, sector_id)
 
-    def _summary(self):
-        return 200, self.server.repository.summary()
+    def _create_mission(self, data):
+        return 201, self.server.repository.create_mission(data)
 
     def _static(self, path):
         if self.command not in ("GET", "HEAD"):
@@ -263,8 +297,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         root = self.server.frontend_dir
         try:
+            if INVALID_PERCENT_ESCAPE.search(path):
+                raise ValueError("Invalid percent escape")
             decoded = unquote(path, errors="strict")
-            if not decoded.startswith("/") or ".." in decoded.split("/"):
+            if not decoded.startswith("/") or decoded.startswith("//") or ".." in decoded.split("/"):
                 raise ValueError("Invalid static path")
             requested = root / ("index.html" if decoded == "/" else decoded.lstrip("/"))
             target = requested.resolve()
