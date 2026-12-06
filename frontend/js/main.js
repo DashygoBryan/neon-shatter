@@ -48,12 +48,43 @@ class NeonOutpostApp {
       volume: this.preferences.volume,
     });
 
-    this.outpostCanvas = new OutpostCanvas(this.outpostCanvasEl);
+    this.outpostCanvas = new OutpostCanvas(this.outpostCanvasEl, {
+      onSelectFacility: (facilityId) => {
+        this.sound.unlock();
+        this.sound.playUiClick();
+        this.ui.openFacilityInspector(facilityId);
+      },
+      onLaunchpadClick: () => {
+        this.sound.unlock();
+        this.sound.playUiClick();
+        this.ui.openStarMap();
+      },
+      onBioPlotHover: (pos) => {
+        this.ui.showBioPlotBubble(pos, false);
+      },
+      onBioPlotClick: (pos) => {
+        this.sound.unlock();
+        this.sound.playUiClick();
+        this.ui.showBioPlotBubble(pos, true);
+      },
+      onEmptyClick: () => {
+        this.ui.closeFacilityInspector();
+        this.ui.hideBioPlotBubble(true);
+      },
+    });
     this.outpostCanvas.setTheme(this.preferences.theme);
 
     this.ui = new UIController({
       onLaunchSector: (sectorId) => this.handleLaunchSector(sectorId),
       onUpgradeFacility: (facilityId) => this.handleUpgradeFacility(facilityId),
+      onInspectorChange: (facilityId) => {
+        this.outpostCanvas.setSelectedFacility(facilityId);
+        this.outpostCanvas.setInspectorOpen(Boolean(facilityId));
+      },
+      onOpenStarMapRequest: () => {
+        this.sound.unlock();
+        this.sound.playUiClick();
+      },
       onRestartMission: () => this.handleRestartMission(),
       onRetreatMission: () => this.handleRetreatMission(),
       onSettlementReturnHub: () => this.returnToOutpostHub(),
@@ -145,7 +176,7 @@ class NeonOutpostApp {
   _applyColonyState(nextState) {
     if (!nextState) return;
     this.colonyState = nextState;
-    this.outpostCanvas.syncColonyState(nextState);
+    this.outpostCanvas.syncColonyState(nextState, this.catalog);
     if (this.catalog) {
       this.ui.renderOutpostHub(this.catalog, this.colonyState);
     }
@@ -473,6 +504,9 @@ class NeonOutpostApp {
       }
       this.ui.renderRecentMissions({ items: [], total: 0 }, this.catalog);
       this.ui.closeDrawers();
+      this.ui.closeStarMap();
+      this.ui.closeFacilityInspector();
+      this.ui.hideBioPlotBubble(true);
       if (this.ui.activeView === 'mission') {
         this.returnToOutpostHub();
       }

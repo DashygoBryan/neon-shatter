@@ -1,8 +1,13 @@
 /**
- * Neon Shatter: Outpost (V2.0) — UI Controller.
- * Dynamically renders Outpost Hub (resources, 6 sectors, 4 facilities),
- * Mission HUD (4-phase telemetry, 1★/2★/3★ energy quota tank, combo/fever),
- * Mission Settlement Modal, Mission History Drawer, and Settings/Reset Drawer.
+ * Neon Shatter: Outpost (V2.1) — UI Controller.
+ * Orchestrates:
+ * - Minimalist Hub Floating HUD (multi-resource ledger, colony KPI, modifiers)
+ * - Right Floating Facility Inspector & Upgrade Card (driven by 2.5D hex base clicks)
+ * - Eco Bio-Plot Planning Bubble
+ * - Bottom Launch Capsule + Compact Quick Facility Index
+ * - Visual Orbital Star Map Modal (curved S1~S6 constellation + detail briefing)
+ * - Mission HUD (4-phase telemetry, 1★/2★/3★ energy quota tank, combo/fever)
+ * - Mission Settlement Modal, Mission History Drawer, Settings & Two-Step Reset Drawer
  */
 
 import { SECTOR_PHASES } from './sectorRunner.js';
@@ -16,9 +21,54 @@ const PHASE_META = Object.freeze({
   [SECTOR_PHASES.FINISHED]: { label: '采掘结算', cls: 'phase-cooldown' },
 });
 
+const CATEGORY_LABELS = Object.freeze({
+  combat: '火力模块',
+  economy: '能源经济',
+  synergy: '共振协同',
+  automation: '轨道自动',
+});
+
+// 6 Orbital Constellation Node Positions (percentages in 880x200 SVG space)
+const ORBIT_NODE_COORDS = Object.freeze([
+  { xPct: 10, yPct: 62 },
+  { xPct: 26, yPct: 34 },
+  { xPct: 42, yPct: 64 },
+  { xPct: 58, yPct: 34 },
+  { xPct: 74, yPct: 64 },
+  { xPct: 90, yPct: 36 },
+]);
+
 function formatNumber(n) {
   const num = Number.isFinite(n) ? Math.floor(n) : 0;
   return num.toLocaleString('en-US');
+}
+
+function formatSectorCode(order) {
+  const num = Math.max(0, Math.floor(Number(order) || 0));
+  return String(num).padStart(2, '0');
+}
+
+function getOrbitNodeCoord(index, total) {
+  if (total <= ORBIT_NODE_COORDS.length && ORBIT_NODE_COORDS[index]) {
+    return ORBIT_NODE_COORDS[index];
+  }
+  const safeTotal = Math.max(2, total);
+  const xPct = 8 + (84 * index) / (safeTotal - 1);
+  const yPct = index % 2 === 0 ? 63 : 35;
+  return { xPct, yPct };
+}
+
+function formatResourceList(amountsMap, resourcesCatalog = []) {
+  const resMap = new Map(resourcesCatalog.map((r) => [r.id, r]));
+  const parts = [];
+  for (const [resId, rawAmt] of Object.entries(amountsMap || {})) {
+    const amt = Number(rawAmt) || 0;
+    if (amt <= 0) continue;
+    const meta = resMap.get(resId) || { unit: '', name: resId };
+    const prefix = meta.unit || `${meta.name} `;
+    parts.push(`+${prefix}${formatNumber(amt)}`);
+  }
+  return parts;
 }
 
 function formatTimer(sec) {
@@ -94,7 +144,6 @@ function createFacilityIcon(category) {
       { tag: 'polygon', attrs: { points: '9 21 12 14 15 21' } },
     ]);
   }
-  // automation / orbital_harvester
   return createSvgIcon([
     { tag: 'circle', attrs: { cx: '12', cy: '12', r: '3' } },
     { tag: 'ellipse', attrs: { cx: '12', cy: '12', rx: '10', ry: '4.5', transform: 'rotate(-24 12 12)' } },
@@ -108,6 +157,16 @@ export class UIController {
     this.activeView = 'hub';
     this.activeDrawer = null; // 'history' | 'settings' | null
     this.historyFilterSectorId = null;
+
+    this._catalog = null;
+    this._colonyState = null;
+
+    // Hub interactive state
+    this.inspectedFacilityId = null;
+    this.starMapOpen = false;
+    this.selectedSectorId = 'sector_1';
+    this._bioPinned = false;
+    this._bioHideTimer = null;
 
     this._toastTimer = null;
     this._warningTimer = null;
@@ -126,20 +185,61 @@ export class UIController {
       viewHub: document.getElementById('view-hub'),
       viewMission: document.getElementById('view-mission'),
 
-      // Hub header & overview
+      // Hub minimalist topbar
       hubResourcesBar: document.getElementById('hub-resources-bar'),
       hubColonyLevel: document.getElementById('hub-colony-level'),
       hubTotalStars: document.getElementById('hub-total-stars'),
-      hubStatusBanner: document.getElementById('hub-status-banner'),
-      hubSectorsProgress: document.getElementById('hub-sectors-progress'),
       hubModifiersStrip: document.getElementById('hub-modifiers-strip'),
-      hubSectorsGrid: document.getElementById('hub-sectors-grid'),
-      hubUpgradeableBadge: document.getElementById('hub-upgradeable-badge'),
-      hubFacilitiesList: document.getElementById('hub-facilities-list'),
+      hubStatusBanner: document.getElementById('hub-status-banner'),
 
       // Hub topbar buttons
       btnHubHistory: document.getElementById('btn-hub-history'),
       btnHubSettings: document.getElementById('btn-hub-settings'),
+
+      // Bio-plot planning bubble
+      hubBioBubble: document.getElementById('hub-bio-bubble'),
+      hubBioBubbleSub: document.getElementById('hub-bio-bubble-sub'),
+
+      // Right floating Facility Inspector Card
+      facilityInspector: document.getElementById('facility-inspector'),
+      inspectorIcon: document.getElementById('inspector-icon'),
+      inspectorName: document.getElementById('inspector-name'),
+      inspectorCategory: document.getElementById('inspector-category'),
+      inspectorSubtitle: document.getElementById('inspector-subtitle'),
+      btnCloseInspector: document.getElementById('btn-close-inspector'),
+      inspectorLevelBadge: document.getElementById('inspector-level-badge'),
+      inspectorLevelPips: document.getElementById('inspector-level-pips'),
+      inspectorDesc: document.getElementById('inspector-desc'),
+      inspectorEffectCurrent: document.getElementById('inspector-effect-current'),
+      inspectorEffectNextBox: document.getElementById('inspector-effect-next-box'),
+      inspectorEffectNext: document.getElementById('inspector-effect-next'),
+      inspectorPrereqWarn: document.getElementById('inspector-prereq-warn'),
+      inspectorCostChips: document.getElementById('inspector-cost-chips'),
+      btnInspectorUpgrade: document.getElementById('btn-inspector-upgrade'),
+
+      // Bottom Launch Capsule + Quick Facility Dock
+      btnOpenStarmap: document.getElementById('btn-open-starmap'),
+      hubRecommendedSector: document.getElementById('hub-recommended-sector'),
+      hubQuickDock: document.getElementById('hub-quick-dock'),
+      hubUpgradeableBadge: document.getElementById('hub-upgradeable-badge'),
+
+      // Orbital Star Map Modal
+      starmapModal: document.getElementById('starmap-modal'),
+      btnCloseStarmap: document.getElementById('btn-close-starmap'),
+      starmapProgressPill: document.getElementById('starmap-progress-pill'),
+      starmapOrbitSvg: document.getElementById('starmap-orbit-svg'),
+      starmapNodesLayer: document.getElementById('starmap-nodes-layer'),
+      starmapSectorCode: document.getElementById('starmap-sector-code'),
+      starmapSectorStatus: document.getElementById('starmap-sector-status'),
+      starmapSectorName: document.getElementById('starmap-sector-name'),
+      starmapSectorSubtitle: document.getElementById('starmap-sector-subtitle'),
+      starmapSectorStars: document.getElementById('starmap-sector-stars'),
+      starmapSectorDesc: document.getElementById('starmap-sector-desc'),
+      starmapSectorTags: document.getElementById('starmap-sector-tags'),
+      starmapStarQuotas: document.getElementById('starmap-star-quotas'),
+      starmapFirstClearBadge: document.getElementById('starmap-first-clear-badge'),
+      starmapBestRecord: document.getElementById('starmap-best-record'),
+      btnStarmapLaunch: document.getElementById('btn-starmap-launch'),
 
       // All mute buttons (Hub + Mission)
       muteButtons: Array.from(document.querySelectorAll('.js-mute-btn')),
@@ -305,6 +405,38 @@ export class UIController {
       });
     }
 
+    // Inspector close & upgrade button
+    this.el.btnCloseInspector?.addEventListener('click', () => {
+      this.closeFacilityInspector();
+    });
+    this.el.btnInspectorUpgrade?.addEventListener('click', () => {
+      if (this.inspectedFacilityId) {
+        this.callbacks.onUpgradeFacility?.(this.inspectedFacilityId);
+      }
+    });
+
+    // Bottom Launch Capsule -> Star Map Modal
+    this.el.btnOpenStarmap?.addEventListener('click', () => {
+      this.callbacks.onOpenStarMapRequest?.();
+      this.openStarMap();
+    });
+
+    // Star Map Modal controls
+    this.el.btnCloseStarmap?.addEventListener('click', () => {
+      this.closeStarMap();
+    });
+    this.el.starmapModal?.addEventListener('click', (e) => {
+      if (e.target === this.el.starmapModal) {
+        this.closeStarMap();
+      }
+    });
+    this.el.btnStarmapLaunch?.addEventListener('click', () => {
+      if (this.selectedSectorId) {
+        this.callbacks.onLaunchSector?.(this.selectedSectorId);
+      }
+    });
+
+    // Mission controls
     this.el.btnMissionRestart?.addEventListener('click', () => {
       this.callbacks.onRestartMission?.();
     });
@@ -313,6 +445,7 @@ export class UIController {
       this.callbacks.onRetreatMission?.();
     });
 
+    // Settlement controls
     this.el.btnSettleHub?.addEventListener('click', () => {
       this.callbacks.onSettlementReturnHub?.();
     });
@@ -329,13 +462,21 @@ export class UIController {
       this.callbacks.onSettlementReturnHub?.();
     });
 
+    // Drawers
     this.el.btnCloseHistory?.addEventListener('click', () => this.closeDrawers());
     this.el.btnCloseSettings?.addEventListener('click', () => this.closeDrawers());
     this.el.backdrop?.addEventListener('click', () => this.closeDrawers());
 
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.activeDrawer) {
+      if (e.key !== 'Escape') return;
+      if (this.activeDrawer) {
         this.closeDrawers();
+      } else if (this.starMapOpen) {
+        this.closeStarMap();
+      } else if (this.inspectedFacilityId) {
+        this.closeFacilityInspector();
+      } else {
+        this.hideBioPlotBubble(true);
       }
     });
 
@@ -378,6 +519,9 @@ export class UIController {
       this.hideWaveWarning();
       this.closeSettlementModal();
     } else {
+      this.closeStarMap();
+      this.closeFacilityInspector();
+      this.hideBioPlotBubble(true);
       this._interactionCount = 0;
       this.el.gestureHint?.classList.remove('is-subtle');
     }
@@ -405,20 +549,61 @@ export class UIController {
     else this._upgradingFacilityIds.delete(facilityId);
   }
 
-  /**
-   * Renders the full Outpost Hub from authoritative backend catalog + colonyState.
-   */
+  /* ========================================================================
+     Outpost Hub Render & Interactive Inspector / Bio-Plot / Star Map
+     ======================================================================== */
+
   renderOutpostHub(catalog, colonyState) {
     if (!catalog || !colonyState) return;
+    this._catalog = catalog;
+    this._colonyState = colonyState;
 
     this._renderResourcesBar(catalog, colonyState);
     this._renderColonyOverviewHeader(catalog, colonyState);
     this._renderModifiersStrip(colonyState.computed_modifiers);
-    this._renderSectorCards(catalog, colonyState);
-    this._renderFacilityCards(catalog, colonyState);
+    this._renderQuickFacilityDock(catalog, colonyState);
+    this._renderRecommendedSectorLabel(catalog, colonyState);
     this._renderSettingsCombatLegend(colonyState.computed_modifiers);
     this._renderHistoryStats(colonyState.stats);
     this._renderHistoryFilterPills(catalog);
+
+    if (this.inspectedFacilityId) {
+      this._renderFacilityInspector();
+    }
+    if (this.starMapOpen) {
+      this._renderStarMap();
+    }
+  }
+
+  _getRecommendedSector(catalog, colonyState) {
+    const sectors = catalog?.sectors || [];
+    const progMap = new Map();
+    for (const s of colonyState?.sectors || []) {
+      progMap.set(s.sector_id, s);
+    }
+    // Prefer the first unlocked but uncleared sector
+    for (const s of sectors) {
+      const p = progMap.get(s.id);
+      if (p?.unlocked && !p?.cleared) return s;
+    }
+    // Otherwise prefer the latest unlocked sector
+    let latest = sectors[0] || null;
+    for (const s of sectors) {
+      const p = progMap.get(s.id);
+      if (p?.unlocked) latest = s;
+    }
+    return latest;
+  }
+
+  _renderRecommendedSectorLabel(catalog, colonyState) {
+    const el = this.el.hubRecommendedSector;
+    if (!el) return;
+    const rec = this._getRecommendedSector(catalog, colonyState);
+    if (rec) {
+      el.textContent = `推荐：S${rec.order} · ${rec.name}`;
+    } else {
+      el.textContent = '探索外星矿脉星域';
+    }
   }
 
   _renderResourcesBar(catalog, colonyState) {
@@ -442,16 +627,16 @@ export class UIController {
       const meta = document.createElement('div');
       meta.className = 'resource-meta';
 
-      const name = document.createElement('span');
-      name.className = 'resource-name';
-      name.textContent = `${res.name} ${res.code || ''}`.trim();
-
       const amount = document.createElement('span');
       amount.className = 'resource-amount';
       amount.dataset.resourceId = res.id;
       amount.textContent = formatNumber(stateEntry.amount);
 
-      meta.append(name, amount);
+      const name = document.createElement('span');
+      name.className = 'resource-name';
+      name.textContent = res.code || res.name;
+
+      meta.append(amount, name);
       pill.append(unit, meta);
       bar.appendChild(pill);
     }
@@ -464,11 +649,6 @@ export class UIController {
     const stats = colonyState.stats || {};
     if (this.el.hubTotalStars) {
       this.el.hubTotalStars.textContent = `★ ${stats.total_stars ?? 0} / ${stats.max_stars ?? 18}`;
-    }
-    if (this.el.hubSectorsProgress) {
-      this.el.hubSectorsProgress.textContent = `已通关 ${stats.sectors_cleared ?? 0} / ${
-        stats.total_sectors ?? (catalog.sectors?.length || 6)
-      }`;
     }
   }
 
@@ -483,11 +663,11 @@ export class UIController {
       { text: `连击 ${Number(mods.combo_window_sec ?? 2.2).toFixed(1)}s` },
       mods.orbital_enabled
         ? {
-            text: `轨道激光 ${mods.orbital_beams}束/${mods.orbital_interval_sec}s`,
+            text: `轨道 ${mods.orbital_beams}束/${mods.orbital_interval_sec}s`,
             orbitalOn: true,
           }
-        : { text: '轨道未部署' },
-    ];
+        : null,
+    ].filter(Boolean);
 
     for (const c of chips) {
       const span = document.createElement('span');
@@ -497,295 +677,592 @@ export class UIController {
     }
   }
 
-  _renderSectorCards(catalog, colonyState) {
-    const grid = this.el.hubSectorsGrid;
-    if (!grid) return;
-    grid.replaceChildren();
-
-    const progressMap = new Map();
-    for (const sp of colonyState.sectors || []) {
-      progressMap.set(sp.sector_id, sp);
-    }
-    const resourceUnit = catalog.resources?.[0]?.unit || '⚡';
-
-    for (const sector of catalog.sectors || []) {
-      const prog = progressMap.get(sector.id) || {
-        unlocked: sector.order === 1,
-        cleared: false,
-        first_clear_claimed: false,
-        best_energy: 0,
-        best_stars: 0,
-      };
-
-      const card = document.createElement('article');
-      card.className = 'sector-card';
-      card.dataset.sectorId = sector.id;
-      if (!prog.unlocked) card.classList.add('is-locked');
-      if (prog.cleared) card.classList.add('is-cleared');
-
-      const top = document.createElement('div');
-      top.className = 'sector-card-top';
-
-      const titleCol = document.createElement('div');
-      const code = document.createElement('div');
-      code.className = 'sector-code';
-      code.textContent = `SECTOR 0${sector.order}`;
-      const name = document.createElement('h3');
-      name.className = 'sector-name';
-      name.textContent = sector.name;
-      const sub = document.createElement('div');
-      sub.className = 'sector-subtitle';
-      sub.textContent = sector.subtitle;
-      titleCol.append(code, name, sub);
-
-      const starsWrap = document.createElement('div');
-      starsWrap.className = 'sector-stars';
-      starsWrap.setAttribute('aria-label', `最高 ${prog.best_stars} 星`);
-      for (let i = 1; i <= 3; i++) {
-        const star = document.createElement('span');
-        star.className = i <= prog.best_stars ? 'star-pip is-lit' : 'star-pip';
-        star.textContent = '★';
-        starsWrap.appendChild(star);
-      }
-
-      top.append(titleCol, starsWrap);
-
-      const desc = document.createElement('p');
-      desc.className = 'sector-desc';
-      desc.textContent = sector.description;
-
-      const tags = document.createElement('div');
-      tags.className = 'sector-tags';
-      const tagItems = [
-        { text: `硬度 ×${sector.hp_multiplier}` },
-        { text: `晶能 ×${sector.energy_multiplier}` },
-        { text: `时长 ${sector.duration_sec}s` },
-        { text: `配额 ${resourceUnit}${formatNumber(sector.target_energy)}`, quota: true },
-      ];
-      for (const ti of tagItems) {
-        const tag = document.createElement('span');
-        tag.className = ti.quota ? 'sector-tag sector-tag-quota' : 'sector-tag';
-        tag.textContent = ti.text;
-        tags.appendChild(tag);
-      }
-
-      const rewardRow = document.createElement('div');
-      rewardRow.className = 'sector-reward-row';
-
-      const fcAmount = sector.first_clear_rewards?.energy ?? 0;
-      const fcBadge = document.createElement('span');
-      fcBadge.className = prog.first_clear_claimed ? 'first-clear-badge is-claimed' : 'first-clear-badge';
-      fcBadge.textContent = prog.first_clear_claimed
-        ? '首通奖励已领 ✓'
-        : `首通奖励 +${resourceUnit}${formatNumber(fcAmount)}`;
-
-      const bestText = document.createElement('span');
-      bestText.className = 'sector-best';
-      bestText.textContent = prog.best_energy > 0 ? `最高 ${resourceUnit}${formatNumber(prog.best_energy)}` : '未采掘';
-
-      rewardRow.append(fcBadge, bestText);
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'sector-launch-btn';
-      btn.dataset.sectorId = sector.id;
-      if (prog.unlocked) {
-        btn.textContent = prog.cleared ? '再次出击采掘' : '出击采掘';
-        btn.addEventListener('click', () => {
-          this.callbacks.onLaunchSector?.(sector.id);
-        });
-      } else {
-        btn.disabled = true;
-        btn.textContent = `🔒 需先通关 Sector 0${sector.order - 1}`;
-      }
-
-      card.append(top, desc, tags, rewardRow, btn);
-      grid.appendChild(card);
-    }
-  }
-
-  _renderFacilityCards(catalog, colonyState) {
-    const list = this.el.hubFacilitiesList;
-    if (!list) return;
-    list.replaceChildren();
+  _renderQuickFacilityDock(catalog, colonyState) {
+    const dock = this.el.hubQuickDock;
+    if (!dock) return;
+    dock.replaceChildren();
 
     const stateMap = new Map();
     for (const f of colonyState.facilities || []) {
       stateMap.set(f.facility_id, f);
     }
-    const sectorMap = new Map();
-    for (const s of catalog.sectors || []) {
-      sectorMap.set(s.id, s);
-    }
-    const resMap = new Map();
-    for (const r of catalog.resources || []) {
-      resMap.set(r.id, r);
-    }
-    const balances = colonyState.resources || {};
 
     let upgradeableCount = 0;
 
     for (const fac of catalog.facilities || []) {
-      const fState = stateMap.get(fac.id) || {
-        level: fac.initial_level,
-        max_level: fac.max_level,
-        can_upgrade: false,
-        upgrade_block_reason: 'INSUFFICIENT_RESOURCES',
-        next_level_cost: null,
-        prerequisites_met: true,
-      };
-
+      const fState = stateMap.get(fac.id) || { level: fac.initial_level, can_upgrade: false };
       if (fState.can_upgrade) upgradeableCount += 1;
-
-      const isMaxed = fState.level >= fState.max_level;
-      const isBusy = this._upgradingFacilityIds.has(fac.id);
-
-      const card = document.createElement('article');
-      card.className = 'facility-card';
-      card.dataset.facilityId = fac.id;
-      if (fState.can_upgrade) card.classList.add('can-upgrade');
-      if (isMaxed) card.classList.add('is-maxed');
-
-      // Header
-      const head = document.createElement('div');
-      head.className = 'facility-head';
-
-      const titleWrap = document.createElement('div');
-      titleWrap.className = 'facility-title-wrap';
-
-      const iconBox = document.createElement('div');
-      iconBox.className = 'facility-icon';
-      iconBox.appendChild(createFacilityIcon(fac.category));
-
-      const nameCol = document.createElement('div');
-      const nameEl = document.createElement('h3');
-      nameEl.className = 'facility-name';
-      nameEl.textContent = fac.name;
-      const subEl = document.createElement('div');
-      subEl.className = 'facility-sub';
-      subEl.textContent = fac.subtitle;
-      nameCol.append(nameEl, subEl);
-
-      titleWrap.append(iconBox, nameCol);
-
-      const lvBadge = document.createElement('span');
-      lvBadge.className = 'facility-level-badge';
-      if (isMaxed) {
-        lvBadge.classList.add('is-maxed');
-        lvBadge.textContent = `Lv.${fState.level} MAX`;
-      } else if (fState.level === 0) {
-        lvBadge.classList.add('is-unbuilt');
-        lvBadge.textContent = '未建成 Lv.0';
-      } else {
-        lvBadge.textContent = `Lv.${fState.level} / ${fState.max_level}`;
-      }
-
-      head.append(titleWrap, lvBadge);
-
-      // 5 Level Pips
-      const pips = document.createElement('div');
-      pips.className = 'level-pips';
-      for (let i = 1; i <= fState.max_level; i++) {
-        const pip = document.createElement('span');
-        pip.className = i <= fState.level ? 'level-pip is-filled' : 'level-pip';
-        pips.appendChild(pip);
-      }
-
-      // Current & Next Level Effect Summary
-      const currentDef = (fac.levels || []).find((lv) => lv.level === fState.level);
-      const nextDef = (fac.levels || []).find((lv) => lv.level === fState.level + 1);
-
-      const effects = document.createElement('div');
-      effects.className = 'facility-effects';
-
-      const currLine = document.createElement('div');
-      currLine.className = 'effect-current';
-      currLine.textContent = `当前：${currentDef?.summary || fac.description}`;
-      effects.appendChild(currLine);
-
-      if (nextDef) {
-        const nextLine = document.createElement('div');
-        nextLine.className = 'effect-next';
-        nextLine.textContent = `下级：${nextDef.summary}`;
-        effects.appendChild(nextLine);
-      }
-
-      card.append(head, pips, effects);
-
-      // Prerequisite notice if blocked by prerequisite
-      if (!isMaxed && fState.upgrade_block_reason === 'PREREQUISITE_NOT_MET') {
-        const reqSectors = fac.unlock_requirements?.cleared_sectors || [];
-        const sectorNames = reqSectors.map((sid) => {
-          const s = sectorMap.get(sid);
-          return s ? `Sector ${s.order} · ${s.name}` : sid;
-        });
-        const warn = document.createElement('div');
-        warn.className = 'facility-prereq-warn';
-        warn.textContent = `解锁前置：需先通关 ${sectorNames.join('、') || '前置星域'}`;
-        card.appendChild(warn);
-      }
-
-      // Footer: Cost chips + Upgrade button
-      const footer = document.createElement('div');
-      footer.className = 'facility-footer';
-
-      const costChips = document.createElement('div');
-      costChips.className = 'cost-chips';
-
-      let maxShortfall = 0;
-      if (fState.next_level_cost && !isMaxed) {
-        for (const [resId, required] of Object.entries(fState.next_level_cost)) {
-          const resMeta = resMap.get(resId) || { unit: '⚡', name: resId };
-          const avail = balances[resId]?.amount ?? 0;
-          const isShort = avail < required;
-          if (isShort) maxShortfall = Math.max(maxShortfall, required - avail);
-
-          const chip = document.createElement('span');
-          chip.className = isShort ? 'cost-chip is-short' : 'cost-chip';
-          chip.textContent = `${resMeta.unit} ${formatNumber(required)}`;
-          costChips.appendChild(chip);
-        }
-      } else if (isMaxed) {
-        const chip = document.createElement('span');
-        chip.className = 'cost-chip';
-        chip.textContent = '已满级';
-        costChips.appendChild(chip);
-      }
 
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'facility-upgrade-btn';
+      btn.className = 'quick-fac-btn';
       btn.dataset.facilityId = fac.id;
-
-      if (isBusy) {
-        btn.disabled = true;
-        btn.textContent = '升级中…';
-      } else if (isMaxed) {
-        btn.disabled = true;
-        btn.textContent = '已满级';
-      } else if (fState.upgrade_block_reason === 'PREREQUISITE_NOT_MET') {
-        btn.disabled = true;
-        btn.textContent = '前置未解锁';
-      } else if (!fState.can_upgrade) {
-        btn.disabled = true;
-        btn.textContent = maxShortfall > 0 ? `还差 ⚡${formatNumber(maxShortfall)}` : '资源不足';
-      } else {
-        btn.textContent = fState.level === 0 ? '立即建造' : `升至 Lv.${fState.level + 1}`;
-        btn.addEventListener('click', () => {
-          this.callbacks.onUpgradeFacility?.(fac.id);
-        });
+      if (this.inspectedFacilityId === fac.id) {
+        btn.classList.add('is-selected');
       }
 
-      footer.append(costChips, btn);
-      card.appendChild(footer);
-      list.appendChild(card);
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = fac.name;
+
+      const lvSpan = document.createElement('span');
+      lvSpan.className = 'quick-fac-lv';
+      lvSpan.textContent =
+        fState.level >= (fState.max_level || fac.max_level || 5)
+          ? 'MAX'
+          : `Lv.${fState.level}`;
+
+      btn.append(nameSpan, lvSpan);
+
+      if (fState.can_upgrade) {
+        const dot = document.createElement('span');
+        dot.className = 'quick-fac-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        btn.appendChild(dot);
+      }
+
+      btn.addEventListener('click', () => {
+        if (this.inspectedFacilityId === fac.id) {
+          this.closeFacilityInspector();
+        } else {
+          this.openFacilityInspector(fac.id);
+        }
+      });
+
+      dock.appendChild(btn);
     }
 
     if (this.el.hubUpgradeableBadge) {
       this.el.hubUpgradeableBadge.hidden = upgradeableCount === 0;
-      this.el.hubUpgradeableBadge.textContent = `${upgradeableCount} 项可升级`;
+      this.el.hubUpgradeableBadge.textContent = `⚡ ${upgradeableCount} 可升级`;
     }
   }
+
+  /* ========================================================================
+     Facility Inspector Floating Card
+     ======================================================================== */
+
+  openFacilityInspector(facilityId) {
+    if (!facilityId || !this._catalog || !this._colonyState) return;
+    this.hideBioPlotBubble(true);
+    this.inspectedFacilityId = facilityId;
+    this._renderFacilityInspector();
+    if (this.el.facilityInspector) {
+      this.el.facilityInspector.classList.add('is-open');
+      this.el.facilityInspector.setAttribute('aria-hidden', 'false');
+    }
+    this._renderQuickFacilityDock(this._catalog, this._colonyState);
+    this.callbacks.onInspectorChange?.(facilityId);
+  }
+
+  closeFacilityInspector() {
+    if (!this.inspectedFacilityId && !this.el.facilityInspector?.classList.contains('is-open')) {
+      return;
+    }
+    this.inspectedFacilityId = null;
+    if (this.el.facilityInspector) {
+      this.el.facilityInspector.classList.remove('is-open');
+      this.el.facilityInspector.setAttribute('aria-hidden', 'true');
+    }
+    if (this._catalog && this._colonyState) {
+      this._renderQuickFacilityDock(this._catalog, this._colonyState);
+    }
+    this.callbacks.onInspectorChange?.(null);
+  }
+
+  _renderFacilityInspector() {
+    const catalog = this._catalog;
+    const colonyState = this._colonyState;
+    const facId = this.inspectedFacilityId;
+    if (!catalog || !colonyState || !facId) return;
+
+    const fac = (catalog.facilities || []).find((f) => f.id === facId);
+    if (!fac) return;
+    const fState = (colonyState.facilities || []).find((f) => f.facility_id === facId) || {
+      level: fac.initial_level,
+      max_level: fac.max_level,
+      can_upgrade: false,
+      upgrade_block_reason: 'INSUFFICIENT_RESOURCES',
+      next_level_cost: null,
+      prerequisites_met: true,
+    };
+
+    const isMaxed = fState.level >= fState.max_level;
+    const isBusy = this._upgradingFacilityIds.has(fac.id);
+
+    if (this.el.inspectorIcon) {
+      this.el.inspectorIcon.replaceChildren(createFacilityIcon(fac.category));
+    }
+    if (this.el.inspectorName) this.el.inspectorName.textContent = fac.name;
+    if (this.el.inspectorCategory) {
+      this.el.inspectorCategory.textContent = CATEGORY_LABELS[fac.category] || fac.category;
+    }
+    if (this.el.inspectorSubtitle) this.el.inspectorSubtitle.textContent = fac.subtitle;
+    if (this.el.inspectorDesc) this.el.inspectorDesc.textContent = fac.description;
+
+    // Level badge
+    if (this.el.inspectorLevelBadge) {
+      const badge = this.el.inspectorLevelBadge;
+      badge.className = 'facility-level-badge';
+      if (isMaxed) {
+        badge.classList.add('is-maxed');
+        badge.textContent = `Lv.${fState.level} MAX`;
+      } else if (fState.level === 0) {
+        badge.classList.add('is-unbuilt');
+        badge.textContent = '未建成 Lv.0';
+      } else {
+        badge.textContent = `Lv.${fState.level} / ${fState.max_level}`;
+      }
+    }
+
+    // 5 Level Pips
+    if (this.el.inspectorLevelPips) {
+      this.el.inspectorLevelPips.replaceChildren();
+      for (let i = 1; i <= fState.max_level; i++) {
+        const pip = document.createElement('span');
+        pip.className = i <= fState.level ? 'level-pip is-filled' : 'level-pip';
+        this.el.inspectorLevelPips.appendChild(pip);
+      }
+    }
+
+    // Current vs Next Level Effect
+    const currentDef = (fac.levels || []).find((lv) => lv.level === fState.level);
+    const nextDef = (fac.levels || []).find((lv) => lv.level === fState.level + 1);
+
+    if (this.el.inspectorEffectCurrent) {
+      this.el.inspectorEffectCurrent.textContent =
+        currentDef?.summary || '尚未建造，点击下方按钮部署此殖民地设施';
+    }
+    if (this.el.inspectorEffectNextBox && this.el.inspectorEffectNext) {
+      if (nextDef) {
+        this.el.inspectorEffectNextBox.hidden = false;
+        this.el.inspectorEffectNext.textContent = nextDef.summary;
+      } else {
+        this.el.inspectorEffectNextBox.hidden = true;
+      }
+    }
+
+    // Prerequisite warning (supports both cleared_sectors and facility_levels)
+    if (this.el.inspectorPrereqWarn) {
+      if (!isMaxed && fState.upgrade_block_reason === 'PREREQUISITE_NOT_MET') {
+        const sectorMap = new Map((catalog.sectors || []).map((s) => [s.id, s]));
+        const sectorProgMap = new Map((colonyState.sectors || []).map((s) => [s.sector_id, s]));
+        const facCatalogMap = new Map((catalog.facilities || []).map((f) => [f.id, f]));
+        const facStateMap = new Map((colonyState.facilities || []).map((f) => [f.facility_id, f]));
+
+        const reqParts = [];
+        const reqSectors = fac.unlock_requirements?.cleared_sectors || [];
+        const unmetSectors = reqSectors.filter((sid) => !sectorProgMap.get(sid)?.cleared);
+        const displaySectors = unmetSectors.length > 0 ? unmetSectors : reqSectors;
+        if (displaySectors.length > 0) {
+          const names = displaySectors.map((sid) => {
+            const s = sectorMap.get(sid);
+            return s ? `Sector ${formatSectorCode(s.order)} · ${s.name}` : sid;
+          });
+          reqParts.push(`通关 ${names.join('、')}`);
+        }
+
+        const reqFacLevels = fac.unlock_requirements?.facility_levels || {};
+        const facLevelEntries = Object.entries(reqFacLevels);
+        const unmetFacLevels = facLevelEntries.filter(
+          ([reqId, reqLv]) => (facStateMap.get(reqId)?.level ?? 0) < Number(reqLv)
+        );
+        const displayFacLevels = unmetFacLevels.length > 0 ? unmetFacLevels : facLevelEntries;
+        for (const [reqId, reqLv] of displayFacLevels) {
+          const reqFac = facCatalogMap.get(reqId);
+          const curLv = facStateMap.get(reqId)?.level ?? 0;
+          reqParts.push(`${reqFac?.name || reqId} 需达 Lv.${reqLv}（当前 Lv.${curLv}）`);
+        }
+
+        this.el.inspectorPrereqWarn.textContent = `🔒 解锁前置：需先${reqParts.join('；') || '满足前置条件'}`;
+        this.el.inspectorPrereqWarn.hidden = false;
+      } else {
+        this.el.inspectorPrereqWarn.hidden = true;
+      }
+    }
+
+    // Multi-resource cost chips & exact shortfall tracking across all resources
+    const resMap = new Map((catalog.resources || []).map((r) => [r.id, r]));
+    const balances = colonyState.resources || {};
+    const shortfalls = [];
+
+    if (this.el.inspectorCostChips) {
+      this.el.inspectorCostChips.replaceChildren();
+      if (fState.next_level_cost && !isMaxed) {
+        for (const [resId, required] of Object.entries(fState.next_level_cost)) {
+          const resMeta = resMap.get(resId) || { unit: '', name: resId };
+          const avail = balances[resId]?.amount ?? 0;
+          const isShort = avail < required;
+          if (isShort) {
+            shortfalls.push({
+              unit: resMeta.unit || '',
+              name: resMeta.name || resId,
+              amount: required - avail,
+            });
+          }
+
+          const chip = document.createElement('span');
+          chip.className = isShort ? 'cost-chip is-short' : 'cost-chip';
+          chip.title = `${resMeta.name}：当前 ${formatNumber(avail)} / 需要 ${formatNumber(required)}`;
+          chip.textContent = `${resMeta.unit || resMeta.name} ${formatNumber(required)}`;
+          this.el.inspectorCostChips.appendChild(chip);
+        }
+      } else if (isMaxed) {
+        const chip = document.createElement('span');
+        chip.className = 'cost-chip';
+        chip.textContent = '已达最高等级';
+        this.el.inspectorCostChips.appendChild(chip);
+      }
+    }
+
+    // Upgrade CTA button
+    const btn = this.el.btnInspectorUpgrade;
+    if (btn) {
+      btn.dataset.facilityId = fac.id;
+      if (isBusy) {
+        btn.disabled = true;
+        btn.textContent = '建造升级中…';
+      } else if (isMaxed) {
+        btn.disabled = true;
+        btn.textContent = '已满级 MAX';
+      } else if (fState.upgrade_block_reason === 'PREREQUISITE_NOT_MET') {
+        btn.disabled = true;
+        btn.textContent = '前置条件未满足';
+      } else if (!fState.can_upgrade) {
+        btn.disabled = true;
+        if (shortfalls.length > 0) {
+          const parts = shortfalls.map((sf) =>
+            `${sf.name}${sf.unit}${formatNumber(sf.amount)}`
+          );
+          btn.textContent = `资源不足（还差 ${parts.join('、')}）`;
+        } else {
+          btn.textContent = '资源不足';
+        }
+      } else {
+        btn.disabled = false;
+        btn.textContent =
+          fState.level === 0 ? '⚡ 立即建造部署' : `⚡ 立即升级至 Lv.${fState.level + 1}`;
+      }
+    }
+  }
+
+  /* ========================================================================
+     Eco Bio-Plot Planning Bubble
+     ======================================================================== */
+
+  showBioPlotBubble(pos, pinned = false) {
+    const bubble = this.el.hubBioBubble;
+    if (!bubble) return;
+    if (!pos) {
+      this.hideBioPlotBubble(false);
+      return;
+    }
+    // Preserve pinned bubble & its auto-hide timer when mouse merely hovers over the plot
+    if (this._bioPinned && !pinned) {
+      return;
+    }
+    if (this._bioHideTimer) {
+      clearTimeout(this._bioHideTimer);
+      this._bioHideTimer = null;
+    }
+    if (pinned) {
+      this._bioPinned = true;
+      this.closeFacilityInspector();
+    }
+    const clampedX = Math.max(170, Math.min(window.innerWidth - 170, pos.x));
+    const clampedY = Math.max(120, Math.min(window.innerHeight - 150, pos.y));
+    bubble.style.left = `${Math.round(clampedX)}px`;
+    bubble.style.top = `${Math.round(clampedY)}px`;
+    if (this.el.hubBioBubbleSub) {
+      this.el.hubBioBubbleSub.hidden = !this._bioPinned;
+    }
+    bubble.hidden = false;
+
+    if (pinned) {
+      this._bioHideTimer = setTimeout(() => {
+        this.hideBioPlotBubble(true);
+      }, 4200);
+    }
+  }
+
+  hideBioPlotBubble(force = false) {
+    if (!force && this._bioPinned) return;
+    this._bioPinned = false;
+    if (this._bioHideTimer) {
+      clearTimeout(this._bioHideTimer);
+      this._bioHideTimer = null;
+    }
+    if (this.el.hubBioBubble) {
+      this.el.hubBioBubble.hidden = true;
+    }
+  }
+
+  /* ========================================================================
+     Orbital Star Map Modal (Visual S1~S6 Constellation)
+     ======================================================================== */
+
+  openStarMap(preferredSectorId = null) {
+    if (!this._catalog || !this._colonyState) return;
+    this.closeFacilityInspector();
+    this.hideBioPlotBubble(true);
+
+    if (preferredSectorId) {
+      this.selectedSectorId = preferredSectorId;
+    } else {
+      const rec = this._getRecommendedSector(this._catalog, this._colonyState);
+      if (rec) this.selectedSectorId = rec.id;
+    }
+
+    this.starMapOpen = true;
+    this._renderStarMap();
+    if (this.el.starmapModal) {
+      this.el.starmapModal.classList.add('is-open');
+      this.el.starmapModal.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  closeStarMap() {
+    this.starMapOpen = false;
+    if (this.el.starmapModal) {
+      this.el.starmapModal.classList.remove('is-open');
+      this.el.starmapModal.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  _renderStarMap() {
+    const catalog = this._catalog;
+    const colonyState = this._colonyState;
+    if (!catalog || !colonyState) return;
+
+    const sectors = catalog.sectors || [];
+    const progressMap = new Map((colonyState.sectors || []).map((s) => [s.sector_id, s]));
+    const stats = colonyState.stats || {};
+
+    if (this.el.starmapProgressPill) {
+      this.el.starmapProgressPill.textContent = `已通关 ${stats.sectors_cleared ?? 0} / ${
+        stats.total_sectors ?? sectors.length
+      } · ★ ${stats.total_stars ?? 0} / ${stats.max_stars ?? 18}`;
+    }
+
+    // Identify latest unlocked sector for pulsing ring
+    let latestUnlockedId = sectors[0]?.id || 'sector_1';
+    for (const s of sectors) {
+      const p = progressMap.get(s.id);
+      if (p?.unlocked) latestUnlockedId = s.id;
+    }
+
+    // 1. Render curved SVG orbital trajectories
+    const svg = this.el.starmapOrbitSvg;
+    if (svg) {
+      const svgNS = 'http://www.w3.org/2000/svg';
+      svg.replaceChildren();
+
+      const coords = sectors.map((_, idx) => {
+        const c = getOrbitNodeCoord(idx, sectors.length);
+        return { x: (c.xPct / 100) * 880, y: (c.yPct / 100) * 200 };
+      });
+
+      // Subtle decorative orbital background arc
+      const bgArc = document.createElementNS(svgNS, 'ellipse');
+      bgArc.setAttribute('cx', '440');
+      bgArc.setAttribute('cy', '104');
+      bgArc.setAttribute('rx', '410');
+      bgArc.setAttribute('ry', '72');
+      bgArc.setAttribute('fill', 'none');
+      bgArc.setAttribute('stroke', 'rgba(255,255,255,0.05)');
+      bgArc.setAttribute('stroke-width', '1');
+      bgArc.setAttribute('stroke-dasharray', '4 8');
+      svg.appendChild(bgArc);
+
+      for (let i = 0; i < coords.length - 1; i++) {
+        const a = coords[i];
+        const b = coords[i + 1];
+        const nextSector = sectors[i + 1];
+        const nextUnlocked = Boolean(progressMap.get(nextSector?.id)?.unlocked);
+
+        const midX = (a.x + b.x) * 0.5;
+        const d = `M ${a.x} ${a.y} C ${midX} ${a.y}, ${midX} ${b.y}, ${b.x} ${b.y}`;
+
+        const path = document.createElementNS(svgNS, 'path');
+        path.setAttribute('d', d);
+        path.setAttribute('fill', 'none');
+        if (nextUnlocked) {
+          path.setAttribute('stroke', 'var(--accent-primary)');
+          path.setAttribute('stroke-width', '2.5');
+          path.setAttribute('stroke-opacity', '0.78');
+        } else {
+          path.setAttribute('stroke', 'rgba(255, 255, 255, 0.2)');
+          path.setAttribute('stroke-width', '1.6');
+          path.setAttribute('stroke-dasharray', '6 6');
+        }
+        svg.appendChild(path);
+      }
+    }
+
+    // 2. Render 6 Interactive Planet Nodes
+    const layer = this.el.starmapNodesLayer;
+    if (layer) {
+      layer.replaceChildren();
+      sectors.forEach((sector, idx) => {
+        const prog = progressMap.get(sector.id) || {
+          unlocked: sector.order === 1,
+          cleared: false,
+          best_stars: 0,
+        };
+        const pos = getOrbitNodeCoord(idx, sectors.length);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'starmap-node';
+        btn.dataset.sectorId = sector.id;
+        btn.style.left = `${pos.xPct}%`;
+        btn.style.top = `${pos.yPct}%`;
+        if (!prog.unlocked) btn.classList.add('is-locked');
+        if (prog.cleared) btn.classList.add('is-cleared');
+        if (sector.id === latestUnlockedId && prog.unlocked) btn.classList.add('is-latest');
+        if (sector.id === this.selectedSectorId) btn.classList.add('is-selected');
+
+        const planet = document.createElement('span');
+        planet.className = 'starmap-planet';
+        planet.textContent = prog.unlocked ? `S${sector.order}` : '🔒';
+
+        const name = document.createElement('span');
+        name.className = 'starmap-node-name';
+        name.textContent = sector.name;
+
+        const stars = document.createElement('span');
+        stars.className = 'starmap-node-stars';
+        for (let st = 1; st <= 3; st++) {
+          const pip = document.createElement('span');
+          pip.className = st <= (prog.best_stars || 0) ? 'star-pip is-lit' : 'star-pip';
+          pip.textContent = '★';
+          stars.appendChild(pip);
+        }
+
+        btn.append(planet, name, stars);
+        btn.addEventListener('click', () => {
+          this.selectedSectorId = sector.id;
+          this._renderStarMap();
+        });
+        layer.appendChild(btn);
+      });
+    }
+
+    // 3. Render Selected Sector Detailed Briefing
+    const selectedSector =
+      sectors.find((s) => s.id === this.selectedSectorId) || sectors[0];
+    if (!selectedSector) return;
+
+    const prog = progressMap.get(selectedSector.id) || {
+      unlocked: selectedSector.order === 1,
+      cleared: false,
+      first_clear_claimed: false,
+      best_energy: 0,
+      best_score: 0,
+      best_stars: 0,
+      clear_count: 0,
+    };
+    const resourceUnit = catalog.resources?.[0]?.unit || '⚡';
+
+    if (this.el.starmapSectorCode) {
+      this.el.starmapSectorCode.textContent = `SECTOR ${formatSectorCode(selectedSector.order)}`;
+    }
+    if (this.el.starmapSectorStatus) {
+      const chip = this.el.starmapSectorStatus;
+      chip.className = 'starmap-status-chip';
+      if (!prog.unlocked) {
+        chip.classList.add('is-locked');
+        chip.textContent = `需通关 S${selectedSector.order - 1}`;
+      } else if (prog.cleared) {
+        chip.classList.add('is-cleared');
+        chip.textContent = `已通关 ${prog.clear_count || 1} 次`;
+      } else {
+        chip.textContent = '已解锁 · 可出击';
+      }
+    }
+    if (this.el.starmapSectorName) this.el.starmapSectorName.textContent = selectedSector.name;
+    if (this.el.starmapSectorSubtitle) {
+      this.el.starmapSectorSubtitle.textContent = selectedSector.subtitle;
+    }
+    if (this.el.starmapSectorDesc) {
+      this.el.starmapSectorDesc.textContent = selectedSector.description;
+    }
+
+    if (this.el.starmapSectorStars) {
+      this.el.starmapSectorStars.replaceChildren();
+      for (let i = 1; i <= 3; i++) {
+        const star = document.createElement('span');
+        star.className = i <= (prog.best_stars || 0) ? 'star-pip is-lit' : 'star-pip';
+        star.textContent = '★';
+        this.el.starmapSectorStars.appendChild(star);
+      }
+    }
+
+    if (this.el.starmapSectorTags) {
+      this.el.starmapSectorTags.replaceChildren();
+      const items = [
+        `硬度 ×${selectedSector.hp_multiplier}`,
+        `晶能倍率 ×${selectedSector.energy_multiplier}`,
+        `单局时长 ${selectedSector.duration_sec}s`,
+      ];
+      for (const txt of items) {
+        const tag = document.createElement('span');
+        tag.className = 'sector-tag';
+        tag.textContent = txt;
+        this.el.starmapSectorTags.appendChild(tag);
+      }
+    }
+
+    if (this.el.starmapStarQuotas) {
+      this.el.starmapStarQuotas.replaceChildren();
+      const thresholds = selectedSector.star_thresholds || [selectedSector.target_energy];
+      thresholds.forEach((val, idx) => {
+        const pill = document.createElement('span');
+        const reached = (prog.best_stars || 0) >= idx + 1;
+        pill.className = reached ? 'quota-tier-pill is-reached' : 'quota-tier-pill';
+        pill.textContent = `${idx + 1}★ ${resourceUnit}${formatNumber(val)}`;
+        this.el.starmapStarQuotas.appendChild(pill);
+      });
+    }
+
+    if (this.el.starmapFirstClearBadge) {
+      const rewardParts = formatResourceList(selectedSector.first_clear_rewards, catalog.resources);
+      const badge = this.el.starmapFirstClearBadge;
+      badge.className = prog.first_clear_claimed
+        ? 'first-clear-badge is-claimed'
+        : 'first-clear-badge';
+      if (prog.first_clear_claimed) {
+        badge.textContent = '首通奖励已领取 ✓';
+      } else if (rewardParts.length > 0) {
+        badge.textContent = `首通奖励 ${rewardParts.join(' · ')}`;
+      } else {
+        badge.textContent = '无额外首通奖励';
+      }
+    }
+
+    if (this.el.starmapBestRecord) {
+      this.el.starmapBestRecord.textContent =
+        prog.best_energy > 0
+          ? `历史最佳：${resourceUnit}${formatNumber(prog.best_energy)} · 得分 ${formatNumber(prog.best_score)}`
+          : '历史最佳：尚未出击';
+    }
+
+    if (this.el.btnStarmapLaunch) {
+      const btn = this.el.btnStarmapLaunch;
+      if (prog.unlocked) {
+        btn.disabled = false;
+        btn.textContent = prog.cleared
+          ? `🚀 再次出击 · Sector ${formatSectorCode(selectedSector.order)}`
+          : `🚀 发射出击 · Sector ${formatSectorCode(selectedSector.order)}`;
+      } else {
+        btn.disabled = true;
+        btn.textContent = `🔒 需先通关 Sector ${formatSectorCode(selectedSector.order - 1)}`;
+      }
+    }
+  }
+
+  /* ========================================================================
+     Settings Combat Legend & Mission HUD
+     ======================================================================== */
 
   _renderSettingsCombatLegend(mods) {
     const container = this.el.settingsCombatLegend;
@@ -829,9 +1306,6 @@ export class UIController {
     }
   }
 
-  /**
-   * Returns screen coordinates of the top-center Energy Quota Tank for flying Energy Orbs.
-   */
   getEnergyTankAnchor() {
     const el = this.el.missionEnergyPill;
     if (!el || this.activeView !== 'mission') {
@@ -1034,7 +1508,7 @@ export class UIController {
     if (this.el.settlementContent) this.el.settlementContent.hidden = false;
 
     if (this.el.settlementSectorTag && sector) {
-      this.el.settlementSectorTag.textContent = `SECTOR 0${sector.order} · ${sector.name}`;
+      this.el.settlementSectorTag.textContent = `SECTOR ${formatSectorCode(sector.order)} · ${sector.name}`;
     }
 
     if (this.el.settlementTitle) {
@@ -1066,7 +1540,6 @@ export class UIController {
       }
     }
 
-    // Star pips
     if (this.el.settlementStars) {
       this.el.settlementStars.replaceChildren();
       for (let i = 1; i <= 3; i++) {
@@ -1077,7 +1550,6 @@ export class UIController {
       }
     }
 
-    // Newly unlocked sectors banner
     const unlockedIds = Array.isArray(settlement?.unlocked_sector_ids)
       ? settlement.unlocked_sector_ids
       : [];
@@ -1098,7 +1570,6 @@ export class UIController {
       }
     }
 
-    // Rewards breakdown
     if (this.el.settleBaseEnergy) {
       this.el.settleBaseEnergy.textContent = `+⚡ ${formatNumber(mission.base_energy_earned)}`;
     }
@@ -1107,11 +1578,11 @@ export class UIController {
       this.el.settleFeverRow.hidden = !hasBonus;
       this.el.settleFeverEnergy.textContent = `+⚡ ${formatNumber(mission.fever_energy_bonus)}`;
     }
-    const fcEnergy = mission.first_clear_rewards?.energy || 0;
+    const fcParts = formatResourceList(mission.first_clear_rewards, catalog?.resources || []);
     if (this.el.settleFirstClearRow && this.el.settleFirstClearEnergy) {
-      const awarded = Boolean(mission.first_clear_awarded) && fcEnergy > 0;
+      const awarded = Boolean(mission.first_clear_awarded) && fcParts.length > 0;
       this.el.settleFirstClearRow.hidden = !awarded;
-      this.el.settleFirstClearEnergy.textContent = `+⚡ ${formatNumber(fcEnergy)}`;
+      this.el.settleFirstClearEnergy.textContent = fcParts.join(' · ');
     }
     if (this.el.settleTotalEnergy) {
       this.el.settleTotalEnergy.textContent = `+⚡ ${formatNumber(
@@ -1124,7 +1595,6 @@ export class UIController {
       )}`;
     }
 
-    // Metrics
     if (this.el.settleScore) this.el.settleScore.textContent = formatNumber(mission.score);
     if (this.el.settleShattered) this.el.settleShattered.textContent = formatNumber(mission.shattered_total);
     if (this.el.settleCombo) this.el.settleCombo.textContent = formatNumber(mission.max_combo);
@@ -1132,13 +1602,11 @@ export class UIController {
       this.el.settleOrbital.textContent = formatNumber(mission.gestures?.orbital ?? 0);
     }
 
-    // Highlight upgradeable badge on "返回基地升级"
     const anyUpgradeable = (colonyState?.facilities || []).some((f) => f.can_upgrade);
     if (this.el.settleUpgradeDot) {
       this.el.settleUpgradeDot.hidden = !anyUpgradeable;
     }
 
-    // Show "前往下一星域" if next sector exists and is unlocked
     const nextSectorId = sector?.next_sector_id || null;
     const nextProg = nextSectorId
       ? (colonyState?.sectors || []).find((s) => s.sector_id === nextSectorId)
@@ -1159,6 +1627,7 @@ export class UIController {
      ======================================================================== */
 
   openDrawer(name) {
+    this.hideBioPlotBubble(true);
     this.activeDrawer = name;
     this._setResetConfirmVisible(false);
     this.el.backdrop?.classList.add('is-open');
@@ -1232,7 +1701,6 @@ export class UIController {
       this.el.toggleSound.checked = enabled;
     }
 
-    // Update all single-SVG mute buttons in both Hub and Mission views
     for (const btn of this.el.muteButtons) {
       btn.classList.toggle('is-muted', !enabled);
       btn.setAttribute('aria-pressed', String(!enabled));

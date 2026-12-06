@@ -8,14 +8,15 @@
 </head>
 <body data-view="hub">
   <!-- ======================================================================
-       VIEW 1: OUTPOST HUB (Alien Colony Overview & Meta-Progression)
+       VIEW 1: OUTPOST HUB (Fullscreen 2.5D Isometric Hex Alien Colony Base)
        ====================================================================== -->
-  <section id="view-hub" class="view-hub" aria-label="外星殖民地前哨站总览">
-    <canvas id="outpost-canvas" class="bg-canvas" aria-label="外星前哨站动态建筑画布"></canvas>
+  <section id="view-hub" class="view-hub" aria-label="外星殖民地 2.5D 前哨基地">
+    <!-- Fullscreen Interactive 2.5D Isometric Hex Colony Canvas -->
+    <canvas id="outpost-canvas" class="outpost-canvas" aria-label="外星前哨站 2.5D 六边形殖民地交互画布"></canvas>
 
-    <div class="hub-shell">
-      <!-- Top Command Header -->
-      <header class="hub-topbar">
+    <!-- Minimalist Floating Top Command Bar -->
+    <header class="hub-topbar">
+      <div class="hub-top-left">
         <div class="hub-brand">
           <div class="brand-emblem" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
@@ -28,11 +29,10 @@
               <h1 class="brand-title">NEON SHATTER</h1>
               <span class="brand-tag">OUTPOST</span>
             </div>
-            <span class="brand-sub">深空前哨站 · 星域采掘与殖民建设</span>
           </div>
         </div>
 
-        <!-- Dynamic Multi-Resource Ledger + Colony Overview Pills -->
+        <!-- Dynamic Multi-Resource Ledger + Colony Overview -->
         <div class="hub-status-strip">
           <div id="hub-resources-bar" class="hub-resources-bar" aria-label="殖民地资源储备"></div>
 
@@ -43,87 +43,211 @@
             </div>
             <div class="metric-divider" aria-hidden="true"></div>
             <div class="kpi-cell">
-              <span class="kpi-label">星域总星数</span>
+              <span class="kpi-label">总星数</span>
               <span id="hub-total-stars" class="kpi-value kpi-value-gold">★ 0 / 18</span>
             </div>
           </div>
+
+          <div id="hub-modifiers-strip" class="modifiers-strip" aria-label="当前殖民地加成简报"></div>
         </div>
+      </div>
 
-        <!-- Top-Right Outpost Controls -->
-        <nav class="hud-actions" aria-label="基地操作">
-          <button id="btn-hub-history" type="button" class="glass-btn" title="查看近期出击记录与殖民地档案">
-            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 20h16" />
-              <path d="M7 16V10" />
-              <path d="M12 16V5" />
-              <path d="M17 16v-8" />
-            </svg>
-            <span>出击记录</span>
-          </button>
+      <!-- Top-Right Outpost Controls -->
+      <nav class="hud-actions" aria-label="基地操作">
+        <button id="btn-hub-history" type="button" class="glass-btn" title="查看近期出击记录与殖民地档案">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 20h16" />
+            <path d="M7 16V10" />
+            <path d="M12 16V5" />
+            <path d="M17 16v-8" />
+          </svg>
+          <span>出击记录</span>
+        </button>
 
-          <button id="btn-hub-settings" type="button" class="glass-btn" title="主题、视听偏好与存档管理">
-            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="4" y1="6" x2="20" y2="6" />
-              <circle cx="9" cy="6" r="2" />
-              <line x1="4" y1="12" x2="20" y2="12" />
-              <circle cx="15" cy="12" r="2" />
-              <line x1="4" y1="18" x2="20" y2="18" />
-              <circle cx="10" cy="18" r="2" />
-            </svg>
-            <span>设置</span>
-          </button>
+        <button id="btn-hub-settings" type="button" class="glass-btn" title="主题、视听偏好与存档管理">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6" />
+            <circle cx="9" cy="6" r="2" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <circle cx="15" cy="12" r="2" />
+            <line x1="4" y1="18" x2="20" y2="18" />
+            <circle cx="10" cy="18" r="2" />
+          </svg>
+          <span>设置</span>
+        </button>
 
-          <!-- Single-SVG Mute Toggle Button -->
-          <button id="btn-hub-mute" type="button" class="glass-btn js-mute-btn" title="一键切换静音" aria-pressed="false">
-            <svg class="btn-icon mute-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-              <g class="sound-waves">
-                <path d="M15.5 8.5a5 5 0 0 1 0 7" />
-                <path d="M18.8 5.8a9 9 0 0 1 0 12.4" />
-              </g>
-              <g class="sound-slash">
-                <line x1="22" y1="9" x2="16" y2="15" />
-                <line x1="16" y1="9" x2="22" y2="15" />
-              </g>
-            </svg>
-            <span class="js-mute-label">音效</span>
-          </button>
-        </nav>
+        <!-- Single-SVG Mute Toggle Button -->
+        <button id="btn-hub-mute" type="button" class="glass-btn js-mute-btn" title="一键切换静音" aria-pressed="false">
+          <svg class="btn-icon mute-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <g class="sound-waves">
+              <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+              <path d="M18.8 5.8a9 9 0 0 1 0 12.4" />
+            </g>
+            <g class="sound-slash">
+              <line x1="22" y1="9" x2="16" y2="15" />
+              <line x1="16" y1="9" x2="22" y2="15" />
+            </g>
+          </svg>
+          <span class="js-mute-label">音效</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- Backend Error / Loading Banner -->
+    <div id="hub-status-banner" class="hub-status-banner" hidden></div>
+
+    <!-- Lightweight Eco Bio-Planting Reserve Planning Bubble -->
+    <div id="hub-bio-bubble" class="bio-plot-bubble" role="status" aria-live="polite" hidden>
+      <div class="bio-bubble-title">🌱 生态种植区 · 即将开放（外星水培作物系统）</div>
+      <div id="hub-bio-bubble-sub" class="bio-bubble-sub">
+        预留 3 块六角生态温室地块，后续版本将开放外星水培与多资源生态循环
+      </div>
+    </div>
+
+    <!-- Right Floating Facility Inspector & Upgrade Card (Does not block base panorama) -->
+    <aside id="facility-inspector" class="facility-inspector" aria-hidden="true" aria-label="基地建筑检视与升级">
+      <div class="inspector-header">
+        <div class="inspector-title-wrap">
+          <div id="inspector-icon" class="facility-icon"></div>
+          <div class="inspector-title-meta">
+            <div class="inspector-name-row">
+              <h2 id="inspector-name" class="inspector-name">武器能源核心</h2>
+              <span id="inspector-category" class="inspector-cat-pill">战斗</span>
+            </div>
+            <div id="inspector-subtitle" class="inspector-sub">Weapon Core</div>
+          </div>
+        </div>
+        <button id="btn-close-inspector" type="button" class="icon-close-btn" aria-label="关闭建筑检视">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="inspector-level-row">
+        <span id="inspector-level-badge" class="facility-level-badge">Lv.1 / 5</span>
+        <div id="inspector-level-pips" class="level-pips inspector-pips"></div>
+      </div>
+
+      <p id="inspector-desc" class="inspector-desc"></p>
+
+      <div class="inspector-effects-box">
+        <div class="inspector-effect-item">
+          <span class="inspector-effect-tag">当前效果</span>
+          <span id="inspector-effect-current" class="effect-current"></span>
+        </div>
+        <div id="inspector-effect-next-box" class="inspector-effect-item inspector-effect-next-item">
+          <span class="inspector-effect-tag is-next">下一级预览</span>
+          <span id="inspector-effect-next" class="effect-next"></span>
+        </div>
+      </div>
+
+      <div id="inspector-prereq-warn" class="facility-prereq-warn" hidden></div>
+
+      <div class="inspector-upgrade-bar">
+        <div class="inspector-cost-wrap">
+          <span class="inspector-cost-label">升级所需</span>
+          <div id="inspector-cost-chips" class="cost-chips"></div>
+        </div>
+        <button id="btn-inspector-upgrade" type="button" class="inspector-upgrade-btn">
+          立即升级
+        </button>
+      </div>
+    </aside>
+
+    <!-- Bottom Centered Launch Capsule + Compact Quick Facility Index -->
+    <footer class="hub-bottom-dock" aria-label="前哨基地快捷操作栏">
+      <div class="hub-dock-inner">
+        <!-- Main Launch Capsule -->
+        <button id="btn-open-starmap" type="button" class="launch-capsule-btn">
+          <span class="launch-capsule-glow" aria-hidden="true"></span>
+          <span class="launch-capsule-icon" aria-hidden="true">🚀</span>
+          <span class="launch-capsule-text">
+            <span class="launch-capsule-title">星轨航图 · 出击采掘</span>
+            <span id="hub-recommended-sector" class="launch-capsule-sub">推荐：S1 · 浅层碎晶带</span>
+          </span>
+          <span class="launch-capsule-arrow" aria-hidden="true">›</span>
+        </button>
+
+        <!-- Compact Quick Facility Index Dots/Pills (for fast keyboard/mobile inspection) -->
+        <div class="quick-facility-bar">
+          <div id="hub-quick-dock" class="quick-facility-pills" role="group" aria-label="快速检视基地设施"></div>
+          <span id="hub-upgradeable-badge" class="panel-pill panel-pill-accent" hidden>可升级</span>
+        </div>
+      </div>
+    </footer>
+  </section>
+
+  <!-- ======================================================================
+       ORBITAL STAR MAP MODAL (6 Sectors Constellation Selector)
+       ====================================================================== -->
+  <div id="starmap-modal" class="modal-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="starmap-title">
+    <div class="starmap-card">
+      <header class="starmap-header">
+        <div class="starmap-title-group">
+          <div class="starmap-eyebrow">ORBITAL NAVIGATION · 星域采掘航图</div>
+          <div class="starmap-title-row">
+            <h2 id="starmap-title" class="starmap-title">选择出击星域</h2>
+            <span id="starmap-progress-pill" class="panel-pill">已通关 0 / 6 · ★ 0 / 18</span>
+          </div>
+        </div>
+        <button id="btn-close-starmap" type="button" class="icon-close-btn" aria-label="关闭星轨航图">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
       </header>
 
-      <!-- Backend Error / Loading Banner -->
-      <div id="hub-status-banner" class="hub-status-banner" hidden></div>
+      <!-- Visual Curved Orbital Constellation Map (S1 ~ S6) -->
+      <div class="starmap-orbital-stage" aria-label="星域轨道节点图">
+        <svg id="starmap-orbit-svg" class="starmap-orbit-svg" viewBox="0 0 880 200" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div id="starmap-nodes-layer" class="starmap-nodes-layer"></div>
+      </div>
 
-      <!-- Main Hub Content Grid -->
-      <main class="hub-main">
-        <!-- Left Column: 6 Sector Mission Cards -->
-        <section class="hub-panel hub-sectors-panel" aria-label="星域采掘关卡">
-          <div class="panel-header">
-            <div class="panel-title-group">
-              <h2 class="panel-title">星域采掘航图</h2>
-              <span id="hub-sectors-progress" class="panel-pill">已通关 0 / 6</span>
+      <!-- Selected Sector Detailed Briefing & Launch Control -->
+      <div class="starmap-detail-card">
+        <div class="starmap-detail-top">
+          <div class="starmap-detail-heading">
+            <div class="starmap-detail-code-row">
+              <span id="starmap-sector-code" class="sector-code">SECTOR 01</span>
+              <span id="starmap-sector-status" class="starmap-status-chip">已解锁</span>
             </div>
-            <div id="hub-modifiers-strip" class="modifiers-strip" aria-label="当前殖民地战斗加成"></div>
+            <h3 id="starmap-sector-name" class="starmap-sector-name">浅层碎晶带</h3>
+            <div id="starmap-sector-subtitle" class="sector-subtitle">Shallow Shard Belt</div>
+          </div>
+          <div id="starmap-sector-stars" class="starmap-detail-stars" aria-label="历史最高星级"></div>
+        </div>
+
+        <p id="starmap-sector-desc" class="starmap-sector-desc"></p>
+
+        <div class="starmap-telemetry-grid">
+          <div class="starmap-telemetry-block">
+            <span class="starmap-block-label">星域参数</span>
+            <div id="starmap-sector-tags" class="sector-tags"></div>
           </div>
 
-          <div id="hub-sectors-grid" class="sectors-grid"></div>
-        </section>
+          <div class="starmap-telemetry-block">
+            <span class="starmap-block-label">星级晶能配额（1★ 通关）</span>
+            <div id="starmap-star-quotas" class="starmap-quotas-row"></div>
+          </div>
+        </div>
 
-        <!-- Right Column: 4 Colony Facility Upgrade Cards -->
-        <section class="hub-panel hub-facilities-panel" aria-label="外星殖民地设施建设">
-          <div class="panel-header">
-            <div class="panel-title-group">
-              <h2 class="panel-title">前哨站设施升级</h2>
-              <span id="hub-upgradeable-badge" class="panel-pill panel-pill-accent" hidden>可升级</span>
-            </div>
-            <span class="panel-hint">升级实时点亮前哨站建筑与战力</span>
+        <div class="starmap-detail-footer">
+          <div class="starmap-reward-meta">
+            <span id="starmap-first-clear-badge" class="first-clear-badge">首通奖励 +⚡120</span>
+            <span id="starmap-best-record" class="sector-best">历史最佳：未采掘</span>
           </div>
 
-          <div id="hub-facilities-list" class="facilities-list"></div>
-        </section>
-      </main>
+          <button id="btn-starmap-launch" type="button" class="starmap-launch-cta">
+            🚀 发射出击
+          </button>
+        </div>
+      </div>
     </div>
-  </section>
+  </div>
 
   <!-- ======================================================================
        VIEW 2: SECTOR MISSION (Fullscreen Canvas 2D Mining Battlefield)
