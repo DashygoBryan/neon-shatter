@@ -1,51 +1,128 @@
 /**
- * Crystal entities, crack rendering, neon physics particles, ripples,
- * laser ribbons, shockwaves, nova domino arcs, and collision geometry.
+ * Data-driven CrystalRegistry, crystal entities, crack rendering, neon physics particles,
+ * ripples, laser ribbons, nova domino arcs, Energy Orbs flying to HUD energy tank,
+ * Orbital Harvester laser beams, and collision geometry.
  */
 
 let nextCrystalId = 1;
 
-export const CRYSTAL_SPECS = Object.freeze({
-  glass_shard: Object.freeze({
-    type: 'glass_shard',
-    label: '轻脆晶片',
-    baseScore: 100,
-    minHp: 1,
-    maxHp: 1,
-    minRadius: 19,
-    maxRadius: 26,
-  }),
-  prism_block: Object.freeze({
-    type: 'prism_block',
-    label: '棱镜晶块',
-    baseScore: 260,
-    minHp: 2,
-    maxHp: 3,
-    minRadius: 31,
-    maxRadius: 38,
-  }),
-  titan_core: Object.freeze({
-    type: 'titan_core',
-    label: '重装晶核',
-    baseScore: 600,
-    minHp: 4,
-    maxHp: 5,
-    minRadius: 48,
-    maxRadius: 56,
-  }),
-  nova_core: Object.freeze({
-    type: 'nova_core',
-    label: '连锁爆破核',
-    baseScore: 350,
-    minHp: 1,
-    maxHp: 1,
-    minRadius: 29,
-    maxRadius: 34,
-    blastRadius: 220,
-    blastDamage: 3,
-    chainDelayMs: 80,
-  }),
-});
+/**
+ * Positive half-up integer HP formula matching backend/catalog.py:
+ * max(1, Math.floor(baseHp * hpMultiplier + 0.5))
+ */
+export function computeCrystalHp(baseHp, hpMultiplier = 1.0) {
+  const b = Number.isFinite(baseHp) ? baseHp : 1;
+  const m = Number.isFinite(hpMultiplier) ? hpMultiplier : 1.0;
+  return Math.max(1, Math.floor(b * m + 0.5));
+}
+
+const DEFAULT_CRYSTAL_CATALOG = Object.freeze([
+  {
+    id: 'glass_shard',
+    name: '轻脆晶片',
+    base_hp: 1,
+    base_score: 100,
+    base_energy: 4,
+    radius_min: 18,
+    radius_max: 26,
+    tags: ['fragile', 'swarm'],
+    special: null,
+  },
+  {
+    id: 'prism_block',
+    name: '棱镜晶块',
+    base_hp: 3,
+    base_score: 260,
+    base_energy: 12,
+    radius_min: 28,
+    radius_max: 36,
+    tags: ['armored', 'refractive'],
+    special: null,
+  },
+  {
+    id: 'titan_core',
+    name: '重装晶核',
+    base_hp: 6,
+    base_score: 600,
+    base_energy: 32,
+    radius_min: 42,
+    radius_max: 52,
+    tags: ['heavy', 'high_yield'],
+    special: null,
+  },
+  {
+    id: 'nova_core',
+    name: '连锁爆破核',
+    base_hp: 1,
+    base_score: 350,
+    base_energy: 18,
+    radius_min: 26,
+    radius_max: 32,
+    tags: ['volatile', 'chain'],
+    special: {
+      type: 'nova_chain',
+      blast_radius: 220,
+      blast_damage: 3,
+      chain_delay_ms: 80,
+    },
+  },
+]);
+
+/**
+ * Extensible data-driven crystal registry.
+ * Synced directly from GET /api/colony/catalog; future crystals (e.g., shield/gold/boss)
+ * can register custom visuals via registerVisual(id, handler) without refactoring core code.
+ */
+export class CrystalRegistry {
+  constructor(initialCatalog = DEFAULT_CRYSTAL_CATALOG) {
+    this._specs = new Map();
+    this._visualHandlers = new Map();
+    this.syncFromCatalog(initialCatalog);
+  }
+
+  syncFromCatalog(crystalList) {
+    if (!Array.isArray(crystalList) || crystalList.length === 0) return;
+    this._specs.clear();
+    for (const item of crystalList) {
+      if (!item || typeof item.id !== 'string') continue;
+      this._specs.set(item.id, {
+        id: item.id,
+        name: item.name || item.id,
+        base_hp: Number.isFinite(item.base_hp) ? item.base_hp : 1,
+        base_score: Number.isFinite(item.base_score) ? item.base_score : 100,
+        base_energy: Number.isFinite(item.base_energy) ? item.base_energy : 4,
+        radius_min: Number.isFinite(item.radius_min) ? item.radius_min : 22,
+        radius_max: Number.isFinite(item.radius_max) ? item.radius_max : 30,
+        tags: Array.isArray(item.tags) ? [...item.tags] : [],
+        special: item.special ? { ...item.special } : null,
+      });
+    }
+  }
+
+  registerVisual(crystalId, handler) {
+    if (typeof crystalId === 'string' && handler) {
+      this._visualHandlers.set(crystalId, handler);
+    }
+  }
+
+  getVisual(crystalId) {
+    return this._visualHandlers.get(crystalId) || null;
+  }
+
+  get(crystalId) {
+    return this._specs.get(crystalId) || this._specs.get('glass_shard') || DEFAULT_CRYSTAL_CATALOG[0];
+  }
+
+  getAll() {
+    return Array.from(this._specs.values());
+  }
+
+  getIds() {
+    return Array.from(this._specs.keys());
+  }
+}
+
+export const crystalRegistry = new CrystalRegistry();
 
 export function pointInCircle(px, py, cx, cy, r) {
   const dx = px - cx;
@@ -110,15 +187,24 @@ function buildPolygonVertices(type, radius) {
     return verts;
   }
 
-  // nova_core: 8-point radiant star polygon
-  const points = 8;
-  for (let i = 0; i < points * 2; i++) {
-    const angle = (i / (points * 2)) * Math.PI * 2;
-    const r = i % 2 === 0 ? radius * 1.12 : radius * 0.58;
-    verts.push({
-      x: Math.cos(angle) * r,
-      y: Math.sin(angle) * r,
-    });
+  if (type === 'nova_core') {
+    const points = 8;
+    for (let i = 0; i < points * 2; i++) {
+      const angle = (i / (points * 2)) * Math.PI * 2;
+      const r = i % 2 === 0 ? radius * 1.12 : radius * 0.58;
+      verts.push({
+        x: Math.cos(angle) * r,
+        y: Math.sin(angle) * r,
+      });
+    }
+    return verts;
+  }
+
+  // Generic future-crystal polygon fallback
+  const sides = 7;
+  for (let i = 0; i < sides; i++) {
+    const angle = (i / sides) * Math.PI * 2;
+    verts.push({ x: Math.cos(angle) * radius, y: Math.sin(angle) * radius });
   }
   return verts;
 }
@@ -139,7 +225,6 @@ function buildCrackPaths(radius, count) {
       { x: Math.cos(endAngle) * endR, y: Math.sin(endAngle) * endR },
     ];
 
-    // Add a small jagged fork from midpoint
     const forkAngle = midAngle + (Math.random() < 0.5 ? 0.55 : -0.55);
     const forkR = radius * (0.76 + Math.random() * 0.12);
     const fork = [
@@ -153,11 +238,15 @@ function buildCrackPaths(radius, count) {
 }
 
 export class Crystal {
-  constructor({ type, x, y, vx, vy, hp, radius }) {
-    const spec = CRYSTAL_SPECS[type] || CRYSTAL_SPECS.glass_shard;
+  constructor({ type, x, y, vx, vy, hp, radius, registry = crystalRegistry }) {
+    const spec = registry.get(type);
     this.id = nextCrystalId++;
-    this.type = spec.type;
-    this.baseScore = spec.baseScore;
+    this.type = spec.id;
+    this.spec = spec;
+    this.baseScore = spec.base_score;
+    this.baseEnergy = spec.base_energy;
+    this.special = spec.special;
+
     this.x = x;
     this.y = y;
     this.vx = vx;
@@ -166,16 +255,13 @@ export class Crystal {
     this.radius =
       typeof radius === 'number'
         ? radius
-        : spec.minRadius + Math.random() * (spec.maxRadius - spec.minRadius);
-    this.maxHp =
-      typeof hp === 'number'
-        ? hp
-        : spec.minHp + Math.floor(Math.random() * (spec.maxHp - spec.minHp + 1));
+        : spec.radius_min + Math.random() * (spec.radius_max - spec.radius_min);
+    this.maxHp = typeof hp === 'number' ? Math.max(1, hp) : Math.max(1, spec.base_hp);
     this.hp = this.maxHp;
 
     this.angle = Math.random() * Math.PI * 2;
     this.angularVelocity =
-      type === 'titan_core'
+      this.type === 'titan_core'
         ? (Math.random() < 0.5 ? -1 : 1) * (0.28 + Math.random() * 0.24)
         : (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random() * 0.9);
     this.innerAngle = 0;
@@ -245,8 +331,9 @@ export class Crystal {
   }
 
   draw(ctx, themeCanvas, timeSec) {
-    const style = themeCanvas.crystals[this.type];
-    const pulse = 0.5 + 0.5 * Math.sin(timeSec * (this.type === 'nova_core' ? 6.4 : 2.8) + this.pulsePhase);
+    const style = themeCanvas.crystals[this.type] || themeCanvas.crystals.glass_shard;
+    const pulse =
+      0.5 + 0.5 * Math.sin(timeSec * (this.type === 'nova_core' ? 6.4 : 2.8) + this.pulsePhase);
 
     ctx.save();
     const jitterX = this.shakeOffset > 0 ? (Math.random() - 0.5) * this.shakeOffset : 0;
@@ -266,7 +353,6 @@ export class Crystal {
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Orbiting sparks
       for (let i = 0; i < 3; i++) {
         const a = timeSec * 2.7 + (i * Math.PI * 2) / 3 + this.pulsePhase;
         const ox = Math.cos(a) * (this.radius * 1.24);
@@ -280,14 +366,14 @@ export class Crystal {
       ctx.restore();
     }
 
-    // Titan durability arc ring (non-rotating for clean readability)
-    if (this.type === 'titan_core') {
-      const ringR = this.radius + 9;
+    // Durability arc ring for Titan Core (and damaged high-HP Prism Blocks in late sectors)
+    if (this.type === 'titan_core' || (this.type === 'prism_block' && this.hp < this.maxHp)) {
+      const ringR = this.radius + (this.type === 'titan_core' ? 9 : 6);
       ctx.save();
       ctx.beginPath();
       ctx.arc(0, 0, ringR, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = this.type === 'titan_core' ? 3 : 2;
       ctx.stroke();
 
       const hpRatio = this.hp / this.maxHp;
@@ -295,15 +381,15 @@ export class Crystal {
       const endAngle = startAngle + Math.PI * 2 * hpRatio;
       ctx.beginPath();
       ctx.arc(0, 0, ringR, startAngle, endAngle);
-      ctx.strokeStyle = style.ring;
-      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = style.ring || style.stroke;
+      ctx.lineWidth = this.type === 'titan_core' ? 3.2 : 2.2;
       ctx.shadowColor = style.glow;
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = 10;
       ctx.stroke();
       ctx.restore();
     }
 
-    const scale = this.hitScale * (this.type === 'nova_core' ? 0.96 + pulse * 0.10 : 1);
+    const scale = this.hitScale * (this.type === 'nova_core' ? 0.96 + pulse * 0.1 : 1);
     ctx.scale(scale, scale);
     ctx.rotate(this.angle);
 
@@ -316,7 +402,8 @@ export class Crystal {
     ctx.closePath();
 
     ctx.shadowColor = style.glow;
-    ctx.shadowBlur = this.type === 'nova_core' ? 22 + pulse * 12 : this.type === 'titan_core' ? 20 : 14;
+    ctx.shadowBlur =
+      this.type === 'nova_core' ? 22 + pulse * 12 : this.type === 'titan_core' ? 20 : 14;
     ctx.fillStyle = this.hitFlash > 0.35 ? 'rgba(255, 255, 255, 0.65)' : style.fill;
     ctx.fill();
 
@@ -324,7 +411,7 @@ export class Crystal {
     ctx.strokeStyle = this.hitFlash > 0.4 ? '#ffffff' : style.stroke;
     ctx.stroke();
 
-    // Inner faceted geometry for crisp crystal depth
+    // Inner faceted geometry
     ctx.shadowBlur = 0;
     if (this.type === 'glass_shard') {
       ctx.beginPath();
@@ -335,7 +422,6 @@ export class Crystal {
       ctx.fillStyle = style.inner;
       ctx.fill();
     } else if (this.type === 'prism_block') {
-      // Refractive inner triangle / diamond facets
       ctx.beginPath();
       for (let i = 0; i < this.vertices.length; i += 2) {
         const v = this.vertices[i];
@@ -349,7 +435,6 @@ export class Crystal {
       ctx.lineWidth = 1;
       ctx.stroke();
     } else if (this.type === 'titan_core') {
-      // Counter-rotating inner armored energy core
       ctx.save();
       ctx.rotate(this.innerAngle - this.angle);
       const innerR = this.radius * (0.52 + pulse * 0.05);
@@ -379,7 +464,7 @@ export class Crystal {
       ctx.fill();
     }
 
-    // Progressive glowing damage cracks on Prism Block & Titan Core
+    // Progressive glowing damage cracks on multi-HP crystals
     if (this.maxHp > 1 && this.hp < this.maxHp) {
       const damageRatio = (this.maxHp - this.hp) / this.maxHp;
       const visibleCracks = Math.max(1, Math.ceil(damageRatio * this.cracks.length));
@@ -423,7 +508,7 @@ export class ShardParticle {
     this.color = color;
     this.maxLife = life;
     this.life = life;
-    this.kind = kind; // 'shard' | 'spark'
+    this.kind = kind;
     this.gravity = gravity;
     this.angle = Math.random() * Math.PI * 2;
     this.spin = (Math.random() - 0.5) * 14;
@@ -444,7 +529,6 @@ export class ShardParticle {
     this.y += this.vy * dt;
     this.angle += this.spin * dt;
 
-    // Soft viewport edge bounce
     const bounce = 0.56;
     if (this.x < this.size) {
       this.x = this.size;
@@ -483,7 +567,6 @@ export class ShardParticle {
       ctx.arc(this.x, this.y, Math.max(0.8, this.size * 0.45 * t), 0, Math.PI * 2);
       ctx.fill();
     } else {
-      // Glowing trailing streak
       ctx.strokeStyle = this.color;
       ctx.globalAlpha = t * 0.42;
       ctx.lineWidth = Math.max(1, this.size * 0.55);
@@ -493,7 +576,6 @@ export class ShardParticle {
       ctx.lineTo(this.x, this.y);
       ctx.stroke();
 
-      // Faceted crystal splinter
       ctx.globalAlpha = Math.min(1, t * 1.2);
       ctx.translate(this.x, this.y);
       ctx.rotate(this.angle);
@@ -512,8 +594,171 @@ export class ShardParticle {
   }
 }
 
+/**
+ * V2: Luminous Energy Orb bursting from shattered crystals and curving into the top HUD energy tank.
+ */
+export class EnergyOrb {
+  constructor({ x, y, targetX, targetY, color, coreColor = '#ffffff', size = 4.2, onArrive }) {
+    this.startX = x;
+    this.startY = y;
+    this.x = x;
+    this.y = y;
+    this.prevX = x;
+    this.prevY = y;
+    this.targetX = targetX;
+    this.targetY = targetY;
+    this.color = color;
+    this.coreColor = coreColor;
+    this.size = size;
+    this.onArrive = onArrive;
+
+    // Curved quadratic Bezier control point for organic magnetic arc
+    const spreadAngle = Math.random() * Math.PI * 2;
+    const burstDist = 55 + Math.random() * 95;
+    this.ctrlX = (x + targetX) * 0.5 + Math.cos(spreadAngle) * burstDist;
+    this.ctrlY = Math.max(40, (y + targetY) * 0.5 + Math.sin(spreadAngle) * burstDist * 0.65 + 35);
+
+    this.age = 0;
+    this.duration = 0.48 + Math.random() * 0.24;
+  }
+
+  update(dt, targetX, targetY) {
+    this.prevX = this.x;
+    this.prevY = this.y;
+    if (Number.isFinite(targetX)) this.targetX = targetX;
+    if (Number.isFinite(targetY)) this.targetY = targetY;
+
+    this.age += dt;
+    const rawT = Math.min(1, this.age / this.duration);
+    // Ease-in-out cubic so orb pops out then accelerates briskly into the gauge
+    const t = rawT < 0.5 ? 2 * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
+    const inv = 1 - t;
+
+    this.x = inv * inv * this.startX + 2 * inv * t * this.ctrlX + t * t * this.targetX;
+    this.y = inv * inv * this.startY + 2 * inv * t * this.ctrlY + t * t * this.targetY;
+
+    if (rawT >= 1) {
+      this.onArrive?.();
+      return false;
+    }
+    return true;
+  }
+
+  draw(ctx) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    // Glowing comet tail
+    ctx.strokeStyle = this.color;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = this.size * 1.15;
+    ctx.shadowColor = this.color;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.moveTo(this.prevX, this.prevY);
+    ctx.lineTo(this.x, this.y);
+    ctx.stroke();
+
+    // Bright crystalline orb core
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = this.coreColor;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size * 0.75, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+/**
+ * V2: Orbital Harvester high-energy neon laser beam firing from the top orbital array onto locked crystals.
+ */
+export class OrbitalBeam {
+  constructor({ originX, originY = 0, targetX, targetY, colors }) {
+    this.originX = originX;
+    this.originY = originY;
+    this.targetX = targetX;
+    this.targetY = targetY;
+    this.colors = colors;
+    this.age = 0;
+    this.duration = 0.36;
+  }
+
+  update(dt) {
+    this.age += dt;
+    return this.age < this.duration;
+  }
+
+  draw(ctx) {
+    const p = Math.min(1, this.age / this.duration);
+    const alpha = Math.pow(1 - p, 1.35);
+    const widthScale = p < 0.18 ? 0.6 + (p / 0.18) * 0.7 : Math.max(0.15, 1.3 - p * 1.1);
+
+    ctx.save();
+    ctx.lineCap = 'round';
+
+    // Outer plasma glow
+    ctx.strokeStyle = this.colors.outer;
+    ctx.globalAlpha = alpha * 0.65;
+    ctx.lineWidth = 22 * widthScale;
+    ctx.shadowColor = this.colors.outer;
+    ctx.shadowBlur = 28;
+    ctx.beginPath();
+    ctx.moveTo(this.originX, this.originY);
+    ctx.lineTo(this.targetX, this.targetY);
+    ctx.stroke();
+
+    // Mid energetic shaft
+    ctx.strokeStyle = this.colors.inner;
+    ctx.globalAlpha = alpha * 0.92;
+    ctx.lineWidth = 9 * widthScale;
+    ctx.shadowBlur = 14;
+    ctx.stroke();
+
+    // Pure white core filament
+    ctx.strokeStyle = this.colors.core;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 3.2 * widthScale;
+    ctx.shadowBlur = 0;
+    ctx.stroke();
+
+    // Target lock diamond reticle at impact site
+    const reticleR = 26 * (1 - p * 0.35);
+    ctx.translate(this.targetX, this.targetY);
+    ctx.rotate(p * Math.PI * 0.5);
+    ctx.strokeStyle = this.colors.lock;
+    ctx.globalAlpha = alpha * 0.95;
+    ctx.lineWidth = 2.2;
+    ctx.shadowColor = this.colors.lock;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.moveTo(0, -reticleR);
+    ctx.lineTo(reticleR, 0);
+    ctx.lineTo(0, reticleR);
+    ctx.lineTo(-reticleR, 0);
+    ctx.closePath();
+    ctx.stroke();
+
+    // Impact core flash
+    ctx.fillStyle = '#ffffff';
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.arc(0, 0, 10 * widthScale, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
 export class RippleRing {
-  constructor({ x, y, startRadius = 8, endRadius = 110, color = '#22f2ff', lineWidth = 3, duration = 0.48, fillAlpha = 0 }) {
+  constructor({
+    x,
+    y,
+    startRadius = 8,
+    endRadius = 110,
+    color = '#22f2ff',
+    lineWidth = 3,
+    duration = 0.48,
+    fillAlpha = 0,
+  }) {
     this.x = x;
     this.y = y;
     this.startRadius = startRadius;
@@ -574,11 +819,8 @@ export class NovaArc {
     this.color = color;
     this.life = 0.22;
     this.maxLife = 0.22;
-    // Precompute jagged midpoints
-    const mx = (x1 + x2) * 0.5 + (Math.random() - 0.5) * 34;
-    const my = (y1 + y2) * 0.5 + (Math.random() - 0.5) * 34;
-    this.mx = mx;
-    this.my = my;
+    this.mx = (x1 + x2) * 0.5 + (Math.random() - 0.5) * 34;
+    this.my = (y1 + y2) * 0.5 + (Math.random() - 0.5) * 34;
   }
 
   update(dt) {

@@ -14,6 +14,7 @@ export class GestureInput {
   constructor(canvas, callbacks = {}) {
     this.canvas = canvas;
     this.callbacks = callbacks;
+    this.enabled = true;
 
     this.activePointerId = null;
     this.mode = 'idle'; // 'idle' | 'pending' | 'slash' | 'charge'
@@ -65,7 +66,20 @@ export class GestureInput {
     };
   }
 
+  setEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (this.enabled === next) return;
+    this.enabled = next;
+    if (!next && this.activePointerId !== null) {
+      this._releaseCapture(this.activePointerId);
+      this._cancelActive();
+    }
+  }
+
   _handlePointerDown(event) {
+    if (!this.enabled) {
+      return;
+    }
     // Allow left mouse button, touch, and pen; ignore right/middle click
     if (event.pointerType === 'mouse' && event.button !== 0) {
       return;

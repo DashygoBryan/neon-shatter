@@ -1,259 +1,28 @@
-import { api, generateClientSessionId, sanitizeSessionPayload } from './api.js';
+/**
+ * Neon Shatter: Outpost (V2.0) — Main Application Orchestrator.
+ * Coordinates Outpost Hub <-> Sector Mission lifecycle, real backend sync,
+ * atomic facility upgrades, deduplicated mission settlement, and preferences.
+ */
+
+import { api, generateClientRunId, sanitizeMissionPayload } from './api.js';
 import { SoundEngine } from './audio.js';
 import { GameEngine } from './engine.js';
+import { crystalRegistry } from './entities.js';
+import { OutpostCanvas } from './outpostCanvas.js';
+import { SECTOR_PHASES } from './sectorRunner.js';
 import { DEFAULT_THEME_ID, applyThemeToDocument, isValidTheme } from './themes.js';
 import { UIController } from './ui.js';
-import { WAVE_PHASES } from './waveManager.js';
 
-/**
- * Strictly serial, snapshot-coalescing session sync manager.
- * Guarantees:
- * - At most one POST/PUT /api/sessions request in flight at a time
- * - Waiting snapshots for the same segment coalesce to the newest state
- * - Clear History cancels pending snapshots and waits for any in-flight write before DELETE
- * - Rollover seamlessly finalizes the old segment while a fresh segment starts immediately
- */
-class SessionSyncManager {
-  constructor({ onStatusChange } = {}) {
-    this.onStatusChange = onStatusChange;
-    this.activeSegment = this._createSegment();
-
-    this._pendingQueue = []; // Array<{ segment, snapshot }>
-    this._inFlightPromise = null;
-    this._inFlightSegment = null;
-    this._isDraining = false;
-    this._isClearing = false;
-  }
-
-  _createSegment() {
-    return {
-      clientSessionId: generateClientSessionId(),
-      serverSessionId: null,
-      cancelled: false,
-      inFlightCreate: false,
-    };
-  }
-
-  getActiveClientSessionId() {
-    return this.activeSegment.clientSessionId;
-  }
-
-  isClearing() {
-    return this._isClearing;
-  }
-
-  /**
-   * Enqueues a sanitized snapshot for the specified segment (defaults to activeSegment).
-   * Coalesces if an unsent snapshot for the same segment is already waiting.
-   */
-  enqueue(rawSnapshot, segment = this.activeSegment) {
-    if (this._isClearing || !segment || segment.cancelled) {
-      return Promise.resolve(false);
-    }
-
-    const snapshot = sanitizeSessionPayload({
-      ...rawSnapshot,
-      client_session_id: segment.clientSessionId,
-    });
-
-    if (snapshot.shattered_total <= 0) {
-      return Promise.resolve(false);
-    }
-
-    const existing = this._pendingQueue.find((entry) => entry.segment === segment);
-    if (existing) {
-      existing.snapshot = snapshot;
-    } else {
-      this._pendingQueue.push({ segment, snapshot });
-    }
-
-    return this._ensureDrain();
-  }
-
-  _ensureDrain() {
-    if (!this._isDraining) {
-      this._drainPromise = this._drainLoop();
-    }
-    return this._drainPromise;
-  }
-
-  async _drainLoop() {
-    this._isDraining = true;
-    try {
-      while (this._pendingQueue.length > 0 && !this._isClearing) {
-        const entry = this._pendingQueue.shift();
-        const { segment, snapshot } = entry;
-        if (segment.cancelled) {
-          continue;
-        }
-
-        this.onStatusChange?.('syncing', '同步中…');
-        this._inFlightSegment = segment;
-
-        const isCreate = segment.serverSessionId === null;
-        if (isCreate) {
-          segment.inFlightCreate = true;
-        }
-
-        const writePromise = this._sendWrite(segment, snapshot);
-        this._inFlightPromise = writePromise;
-
-        try {
-          const result = await writePromise;
-          if (result && Number.isInteger(result.id)) {
-            segment._createdServerId = result.id;
-            if (!segment.cancelled) {
-              segment.serverSessionId = result.id;
-            }
-          }
-          if (!this._isClearing) {
-            this.onStatusChange?.('ok', '已同步至本地库');
-          }
-        } catch (err) {
-          if (!this._isClearing) {
-            this.onStatusChange?.('offline', '离线暂存模式');
-          }
-          // Non-fatal: keep gameplay silky smooth even if backend temporarily restarts
-          console.warn('[NeonShatter] Session sync warning:', err?.code || err?.message || err);
-        } finally {
-          segment.inFlightCreate = false;
-          this._inFlightPromise = null;
-          this._inFlightSegment = null;
-        }
-      }
-    } finally {
-      this._isDraining = false;
-    }
-    return true;
-  }
-
-  async _sendWrite(segment, snapshot) {
-    if (segment.serverSessionId === null) {
-      return api.createSession(snapshot);
-    }
-
-    try {
-      return await api.updateSession(segment.serverSessionId, snapshot);
-    } catch (err) {
-      // Defensive recovery if session row was externally cleared
-      if (err && err.status === 404 && err.code === 'SESSION_NOT_FOUND' && !segment.cancelled) {
-        segment.serverSessionId = null;
-        segment.clientSessionId = generateClientSessionId();
-        const freshSnapshot = sanitizeSessionPayload({
-          ...snapshot,
-          client_session_id: segment.clientSessionId,
-        });
-        return api.createSession(freshSnapshot);
-      }
-      throw err;
-    }
-  }
-
-  /**
-   * Waits for all queued + in-flight writes to settle.
-   */
-  async flushAll() {
-    if (this._drainPromise) {
-      await this._drainPromise.catch(() => {});
-    }
-    if (this._inFlightPromise) {
-      await this._inFlightPromise.catch(() => {});
-    }
-  }
-
-  /**
-   * Starts a fresh segment for a new run or contract-limit rollover.
-   * Optionally queues the final snapshot of the previous segment first.
-   */
-  rotateSegment(finalRawSnapshot = null) {
-    const previous = this.activeSegment;
-    this.activeSegment = this._createSegment();
-    if (finalRawSnapshot && !this._isClearing) {
-      this.enqueue(finalRawSnapshot, previous);
-    }
-    return previous;
-  }
-
-  /**
-   * Strict Clear History protocol (ARCHITECTURE.md §5.5):
-   * 1. Block new enqueues & cancel all waiting unsent snapshots
-   * 2. Wait for any in-flight POST/PUT write to finish completely
-   * 3. Execute DELETE /api/sessions
-   * 4. Discard previous serverSessionId & generate a fresh client_session_id
-   */
-  async clearAllHistory(onAfterDeleteReset) {
-    if (this._isClearing) return;
-    this._isClearing = true;
-    this.onStatusChange?.('syncing', '正在清空…');
-
-    try {
-      // Cancel all pending queued writes and mark active segment cancelled
-      this.activeSegment.cancelled = true;
-      for (const entry of this._pendingQueue) {
-        entry.segment.cancelled = true;
-      }
-      this._pendingQueue = [];
-
-      // Wait strictly for any in-flight POST/PUT write to complete on the backend
-      if (this._inFlightPromise) {
-        await this._inFlightPromise.catch(() => {});
-      }
-      if (this._drainPromise) {
-        await this._drainPromise.catch(() => {});
-      }
-
-      // Now safe to delete all sessions without any stale write racing behind it
-      const res = await api.deleteAllSessions();
-
-      // Discard old serverSessionId and switch to a clean fresh segment
-      this.activeSegment = this._createSegment();
-      onAfterDeleteReset?.();
-
-      this.onStatusChange?.('ok', '历史已清空');
-      return res;
-    } catch (err) {
-      // Restore activeSegment so continued gameplay can still sync after a failed DELETE
-      if (
-        this.activeSegment.serverSessionId === null &&
-        Number.isInteger(this.activeSegment._createdServerId)
-      ) {
-        this.activeSegment.serverSessionId = this.activeSegment._createdServerId;
-      }
-      this.activeSegment.cancelled = false;
-      this.onStatusChange?.('offline', '清空失败');
-      throw err;
-    } finally {
-      this._isClearing = false;
-    }
-  }
-
-  /**
-   * Best-effort keepalive flush for pagehide / tab close.
-   */
-  flushOnPageHide(rawSnapshot) {
-    if (this._isClearing || !rawSnapshot) return;
-    const seg = this.activeSegment;
-    if (seg.cancelled || seg.inFlightCreate) {
-      // Avoid racing a duplicate POST while initial create is already in flight
-      return;
-    }
-    const snapshot = sanitizeSessionPayload({
-      ...rawSnapshot,
-      client_session_id: seg.clientSessionId,
-    });
-    if (snapshot.shattered_total <= 0) return;
-
-    api.flushSessionKeepalive(seg.serverSessionId, snapshot);
-  }
-}
-
-class NeonShatterApp {
+class NeonOutpostApp {
   constructor() {
-    this.canvas = document.getElementById('game-canvas');
-    if (!this.canvas) {
-      throw new Error('Missing #game-canvas element');
+    this.outpostCanvasEl = document.getElementById('outpost-canvas');
+    this.gameCanvasEl = document.getElementById('game-canvas');
+    if (!this.outpostCanvasEl || !this.gameCanvasEl) {
+      throw new Error('Missing required canvas elements (#outpost-canvas / #game-canvas)');
     }
 
+    this.catalog = null;
+    this.colonyState = null;
     this.preferences = {
       theme: DEFAULT_THEME_ID,
       sound_enabled: true,
@@ -261,9 +30,15 @@ class NeonShatterApp {
       screen_shake: 0.7,
     };
 
+    // Active mission run tracking
+    this.activeSector = null;
+    this.activeRunId = null;
+    this.pendingSettlementPayload = null;
+    this.settlementInFlight = false;
+    this.upgradingFacilities = new Set();
+
     this._pendingPrefPatch = {};
     this._prefDebounceTimer = null;
-    this._periodicSyncTimer = null;
 
     // Apply default theme immediately for zero FOUC
     applyThemeToDocument(this.preferences.theme);
@@ -273,94 +48,71 @@ class NeonShatterApp {
       volume: this.preferences.volume,
     });
 
+    this.outpostCanvas = new OutpostCanvas(this.outpostCanvasEl);
+    this.outpostCanvas.setTheme(this.preferences.theme);
+
     this.ui = new UIController({
-      onNewRun: () => this.handleNewRun(),
-      onOpenStatsDrawer: () => this.handleOpenStatsDrawer(),
+      onLaunchSector: (sectorId) => this.handleLaunchSector(sectorId),
+      onUpgradeFacility: (facilityId) => this.handleUpgradeFacility(facilityId),
+      onRestartMission: () => this.handleRestartMission(),
+      onRetreatMission: () => this.handleRetreatMission(),
+      onSettlementReturnHub: () => this.returnToOutpostHub(),
+      onSettlementReplay: () => this.handleSettlementReplay(),
+      onSettlementNextSector: () => this.handleSettlementNextSector(),
+      onSettlementRetry: () => this.handleSettlementRetry(),
+      onOpenHistoryDrawer: (sectorId) => this.refreshHistoryDrawer(sectorId),
+      onHistoryFilterChange: (sectorId) => this.refreshHistoryDrawer(sectorId),
       onToggleSound: () => this.handleToggleSound(),
       onSoundEnabledChange: (enabled) => this.handlePreferenceChange({ sound_enabled: enabled }, 40),
       onThemeSelect: (themeId) => this.handlePreferenceChange({ theme: themeId }, 40),
-      onVolumeChange: (volume) => this.handlePreferenceChange({ volume }, 180),
-      onScreenShakeChange: (screenShake) => this.handlePreferenceChange({ screen_shake: screenShake }, 180),
-      onConfirmClearHistory: () => this.handleClearHistory(),
+      onVolumeChange: (volume) => this.handlePreferenceChange({ volume }, 160),
+      onScreenShakeChange: (screenShake) => this.handlePreferenceChange({ screen_shake: screenShake }, 160),
+      onConfirmResetColony: () => this.handleResetColony(),
     });
 
-    this.syncManager = new SessionSyncManager({
-      onStatusChange: (state, text) => this.ui.setSyncStatus(state, text),
-    });
-
-    this.engine = new GameEngine(this.canvas, this.sound, {
+    this.engine = new GameEngine(this.gameCanvasEl, this.sound, {
       onUserInteract: () => this.ui.noteUserInteract(),
-      onHudUpdate: (hud) => this.ui.updateHud(hud),
-      onPhaseChange: (info) => this.handlePhaseChange(info),
-      onWaveCompleted: (wave) => this.handleWaveCompleted(wave),
-      onLimitApproaching: () => this.handleLimitRollover(),
+      onHudUpdate: (hud) => this.ui.updateMissionHud(hud),
+      onPhaseChange: (info) => this.handleMissionPhaseChange(info),
+      onMissionFinished: () => this.handleMissionCompleted(),
+      getEnergyTargetPoint: () => this.ui.getEnergyTankAnchor(),
+      onEnergyOrbArrive: () => this.ui.pulseEnergyTank(),
     });
-
-    this._bindLifecycleEvents();
   }
 
   async init() {
-    // Sync UI controls to defaults and start 60fps canvas immediately
+    this.ui.setView('hub');
     this.ui.applyPreferencesUI(this.preferences);
     this.engine.setTheme(this.preferences.theme);
     this.engine.setScreenShake(this.preferences.screen_shake);
-    this.engine.start();
+    this.outpostCanvas.start();
 
-    // Concurrent initial hydrate from real backend (ARCHITECTURE.md §5.5)
-    this.ui.setStatsLoading(true);
-    const [prefsResult, summaryResult, sessionsResult] = await Promise.allSettled([
+    // Concurrent initial hydration from V2 backend (ARCHITECTURE.md §6.3)
+    const [catalogRes, stateRes, prefsRes] = await Promise.allSettled([
+      api.getColonyCatalog(),
+      api.getColonyState(),
       api.getPreferences(),
-      api.getStatsSummary(),
-      api.getSessions(10),
     ]);
 
-    if (prefsResult.status === 'fulfilled' && prefsResult.value) {
-      this._applyLoadedPreferences(prefsResult.value);
+    if (prefsRes.status === 'fulfilled' && prefsRes.value) {
+      this._applyLoadedPreferences(prefsRes.value);
     }
 
-    let backendOk = true;
-    if (summaryResult.status === 'fulfilled' && summaryResult.value) {
-      this.ui.renderStatsSummary(summaryResult.value);
-    } else {
-      backendOk = false;
-    }
-
-    if (sessionsResult.status === 'fulfilled' && sessionsResult.value) {
-      this.ui.renderRecentSessions(sessionsResult.value);
-    } else {
-      backendOk = false;
-    }
-
-    this.ui.setStatsLoading(false);
-    if (backendOk) {
-      this.ui.setStatsError(null);
+    if (
+      catalogRes.status === 'fulfilled' &&
+      catalogRes.value &&
+      stateRes.status === 'fulfilled' &&
+      stateRes.value
+    ) {
+      this.catalog = catalogRes.value;
+      crystalRegistry.syncFromCatalog(this.catalog.crystals);
+      this._applyColonyState(stateRes.value);
+      this.ui.setHubStatusBanner(null);
       this.ui.setSyncStatus('ok', '已连接本地库');
     } else {
-      this.ui.setSyncStatus('offline', '离线模式');
-      this.ui.setStatsError('无法连接后端服务，当前处于本地畅玩模式。');
+      this.ui.setSyncStatus('offline', '连接异常');
+      this.ui.setHubStatusBanner('无法连接外星前哨站本地后端服务，请确认 python3 -m backend.app 正在运行后刷新页面。');
     }
-
-    // Periodic safety sync every 25s during continuous play
-    this._periodicSyncTimer = window.setInterval(() => {
-      if (this.engine.isDirty() && !this.syncManager.isClearing()) {
-        this._enqueueCurrentSnapshot();
-      }
-    }, 25000);
-  }
-
-  _bindLifecycleEvents() {
-    window.addEventListener('pagehide', () => {
-      if (this.engine.isDirty()) {
-        const snap = this.engine.getSessionSnapshot(this.syncManager.getActiveClientSessionId());
-        this.syncManager.flushOnPageHide(snap);
-      }
-    });
-
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && this.engine.isDirty()) {
-        this._enqueueCurrentSnapshot();
-      }
-    });
   }
 
   _applyLoadedPreferences(serverPrefs) {
@@ -382,12 +134,26 @@ class NeonShatterApp {
 
     this.preferences = next;
     applyThemeToDocument(next.theme);
+    this.outpostCanvas.setTheme(next.theme);
     this.engine.setTheme(next.theme);
     this.engine.setScreenShake(next.screen_shake);
     this.sound.setEnabled(next.sound_enabled);
     this.sound.setVolume(next.volume);
     this.ui.applyPreferencesUI(next);
   }
+
+  _applyColonyState(nextState) {
+    if (!nextState) return;
+    this.colonyState = nextState;
+    this.outpostCanvas.syncColonyState(nextState);
+    if (this.catalog) {
+      this.ui.renderOutpostHub(this.catalog, this.colonyState);
+    }
+  }
+
+  /* ========================================================================
+     Preferences & Mute
+     ======================================================================== */
 
   handleToggleSound() {
     this.sound.unlock();
@@ -403,6 +169,7 @@ class NeonShatterApp {
     if (patch.theme !== undefined && isValidTheme(patch.theme)) {
       this.preferences.theme = patch.theme;
       applyThemeToDocument(patch.theme);
+      this.outpostCanvas.setTheme(patch.theme);
       this.engine.setTheme(patch.theme);
       this.sound.playUiClick();
     }
@@ -422,9 +189,7 @@ class NeonShatterApp {
     this.ui.applyPreferencesUI(this.preferences);
 
     Object.assign(this._pendingPrefPatch, patch);
-    if (this._prefDebounceTimer) {
-      clearTimeout(this._prefDebounceTimer);
-    }
+    if (this._prefDebounceTimer) clearTimeout(this._prefDebounceTimer);
     this._prefDebounceTimer = setTimeout(() => {
       this._flushPreferencePatch();
     }, debounceMs);
@@ -439,124 +204,289 @@ class NeonShatterApp {
     try {
       await api.updatePreferences(patch);
     } catch (err) {
-      console.warn('[NeonShatter] Preference save warning:', err?.code || err?.message || err);
+      console.warn('[NeonOutpost] Preference save warning:', err?.code || err?.message || err);
     }
   }
 
-  handlePhaseChange(info) {
-    if (info.phase === WAVE_PHASES.WARNING) {
-      this.ui.showWaveWarning(info.wave, Math.round((info.duration || 2.6) * 1000));
-    } else if (info.phase === WAVE_PHASES.SURGE) {
-      this.ui.hideWaveWarning();
-    }
-  }
+  /* ========================================================================
+     Outpost Facility Upgrades
+     ======================================================================== */
 
-  async handleWaveCompleted(completedWave) {
-    if (this.engine.getShatteredTotal() > 0) {
-      await this._enqueueCurrentSnapshot();
-      if (this.ui.isStatsDrawerOpen()) {
-        await this.refreshStatsDrawer();
-      }
-      this.ui.showToast(`Wave ${completedWave} 狂潮通关 · 战绩已同步`);
-    } else {
-      this.ui.showToast(`进入 Wave ${completedWave + 1}`);
-    }
-  }
+  async handleUpgradeFacility(facilityId) {
+    if (!this.catalog || !this.colonyState) return;
+    if (this.upgradingFacilities.has(facilityId)) return;
 
-  handleLimitRollover() {
-    const snap = this.engine.getSessionSnapshot(this.syncManager.getActiveClientSessionId());
-    this.syncManager.rotateSegment(snap);
-    this.engine.resetCountersKeepPlay();
-  }
-
-  async _enqueueCurrentSnapshot() {
-    if (this.syncManager.isClearing()) return false;
-    if (this.engine.getShatteredTotal() <= 0) return false;
-
-    const snap = this.engine.getSessionSnapshot(this.syncManager.getActiveClientSessionId());
-    this.engine.markSynced();
-    return this.syncManager.enqueue(snap);
-  }
-
-  async handleNewRun() {
     this.sound.unlock();
-    this.sound.playUiClick();
+    this.upgradingFacilities.add(facilityId);
+    this.ui.setFacilityUpgrading(facilityId, true);
+    this.ui.renderOutpostHub(this.catalog, this.colonyState);
 
-    // Flush current session if any crystals were shattered, then start a clean Wave 1 segment
-    if (this.engine.getShatteredTotal() > 0) {
-      const finalSnap = this.engine.getSessionSnapshot(this.syncManager.getActiveClientSessionId());
-      this.syncManager.rotateSegment(finalSnap);
-    } else {
-      this.syncManager.rotateSegment(null);
-    }
-
-    this.ui.hideWaveWarning();
-    this.engine.resetRun();
-    this.ui.showToast('已开启新一轮 · Wave 1');
-
-    // Wait for the previous run's write to settle if Stats Drawer is open
-    await this.syncManager.flushAll();
-    if (this.ui.isStatsDrawerOpen()) {
-      await this.refreshStatsDrawer();
-    }
-  }
-
-  async handleOpenStatsDrawer() {
-    this.sound.unlock();
-    this.sound.playUiClick();
-    this.ui.setStatsLoading(true);
-    this.ui.setStatsError(null);
-
-    // Flush latest run progress before fetching summary so numbers are up-to-date
-    if (this.engine.isDirty()) {
-      await this._enqueueCurrentSnapshot();
-      await this.syncManager.flushAll();
-    }
-
-    await this.refreshStatsDrawer();
-  }
-
-  async refreshStatsDrawer() {
-    this.ui.setStatsLoading(true);
     try {
-      const [summary, sessions] = await Promise.all([
-        api.getStatsSummary(),
-        api.getSessions(10),
+      const res = await api.upgradeFacility(facilityId);
+      if (res?.colony_state) {
+        this._applyColonyState(res.colony_state);
+      }
+      const fac = (this.catalog.facilities || []).find((f) => f.id === facilityId);
+      this.sound.playFacilityUpgrade(res?.new_level || 1);
+      this.outpostCanvas.triggerUpgradePulse(facilityId);
+      this.ui.showToast(`${fac?.name || facilityId} 已升至 Lv.${res?.new_level ?? ''}`);
+      this.ui.setSyncStatus('ok', '已实时同步');
+    } catch (err) {
+      const code = err?.code || 'UPGRADE_FAILED';
+      if (code === 'INSUFFICIENT_RESOURCES') {
+        this.ui.showToast('晶能余额不足，出击采掘更多矿脉吧');
+      } else if (code === 'PREREQUISITE_NOT_MET') {
+        this.ui.showToast('尚未满足该设施的星域前置解锁条件');
+      } else if (code === 'MAX_LEVEL_REACHED') {
+        this.ui.showToast('该设施已达到最高等级');
+      } else {
+        this.ui.showToast(`升级失败：${err?.message || '请稍后重试'}`);
+      }
+      // Refresh authoritative state to ensure UI never drifts
+      try {
+        const fresh = await api.getColonyState();
+        this._applyColonyState(fresh);
+      } catch {
+        // Ignore secondary refresh error
+      }
+    } finally {
+      this.upgradingFacilities.delete(facilityId);
+      this.ui.setFacilityUpgrading(facilityId, false);
+      if (this.catalog && this.colonyState) {
+        this.ui.renderOutpostHub(this.catalog, this.colonyState);
+      }
+    }
+  }
+
+  /* ========================================================================
+     Sector Mission Lifecycle
+     ======================================================================== */
+
+  handleLaunchSector(sectorId) {
+    if (!this.catalog || !this.colonyState) return;
+    const sector = (this.catalog.sectors || []).find((s) => s.id === sectorId);
+    const prog = (this.colonyState.sectors || []).find((s) => s.sector_id === sectorId);
+    if (!sector || !prog?.unlocked) {
+      this.ui.showToast('该星域尚未解锁');
+      return;
+    }
+
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.ui.closeDrawers();
+    this.ui.closeSettlementModal();
+
+    this.activeSector = sector;
+    this.activeRunId = generateClientRunId(sector.id);
+    this.pendingSettlementPayload = null;
+    this.settlementInFlight = false;
+
+    this.outpostCanvas.stop();
+    this.ui.setView('mission');
+
+    this.engine.startMission({
+      sector,
+      modifiers: this.colonyState.computed_modifiers,
+      crystalCatalog: this.catalog.crystals,
+    });
+  }
+
+  handleRestartMission() {
+    if (!this.activeSector || this.settlementInFlight) return;
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.ui.hideWaveWarning();
+    this.ui.closeSettlementModal();
+
+    this.activeRunId = generateClientRunId(this.activeSector.id);
+    this.pendingSettlementPayload = null;
+
+    this.engine.startMission({
+      sector: this.activeSector,
+      modifiers: this.colonyState?.computed_modifiers,
+      crystalCatalog: this.catalog?.crystals,
+    });
+    this.ui.showToast(`重新开启 Sector ${this.activeSector.order} · ${this.activeSector.name}`);
+  }
+
+  handleMissionPhaseChange(info) {
+    if (info.phase === SECTOR_PHASES.WARNING) {
+      this.ui.showWaveWarning(
+        info.sector?.order || 1,
+        Math.round((info.duration || 2.4) * 1000)
+      );
+    } else if (info.phase === SECTOR_PHASES.SURGE) {
+      this.ui.hideWaveWarning();
+    } else if (info.phase === SECTOR_PHASES.COOLDOWN) {
+      this.ui.showToast('矿脉潮涌已过 · 6 秒收尾清场！', 2200);
+    }
+  }
+
+  handleMissionCompleted() {
+    this._settleActiveMission('completed');
+  }
+
+  handleRetreatMission() {
+    if (!this.activeSector || this.settlementInFlight) return;
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.ui.hideWaveWarning();
+    this.engine.pauseMissionForSettlement();
+    this._settleActiveMission('retreated');
+  }
+
+  async _settleActiveMission(exitReason) {
+    if (this.settlementInFlight || !this.activeSector) return;
+    this.settlementInFlight = true;
+
+    const rawPayload = this.engine.getMissionPayload({
+      clientRunId: this.activeRunId,
+      exitReason,
+    });
+    const payload = sanitizeMissionPayload(rawPayload, this.catalog);
+    this.pendingSettlementPayload = payload;
+
+    this.ui.openSettlementLoading();
+    await this._submitPendingSettlement();
+  }
+
+  async _submitPendingSettlement() {
+    if (!this.pendingSettlementPayload) {
+      this.settlementInFlight = false;
+      return;
+    }
+
+    try {
+      const response = await api.submitMission(this.pendingSettlementPayload, this.catalog);
+      this.pendingSettlementPayload = null;
+      if (response?.colony_state) {
+        this._applyColonyState(response.colony_state);
+      }
+
+      if (response?.mission?.cleared) {
+        this.sound.playMissionVictory(response.mission.stars || 1);
+      } else {
+        this.sound.playMissionRetreat();
+      }
+
+      this.ui.showSettlementResult({
+        response,
+        sector: this.activeSector,
+        catalog: this.catalog,
+      });
+      this.ui.setSyncStatus('ok', '结算已同步');
+    } catch (err) {
+      // Idempotent duplicate protection: if already submitted, refresh state and inform user
+      if (err && err.code === 'DUPLICATE_RUN') {
+        this.pendingSettlementPayload = null;
+        try {
+          const fresh = await api.getColonyState();
+          this._applyColonyState(fresh);
+        } catch {
+          // Ignore refresh error
+        }
+        this.ui.showToast('本局数据已同步至殖民地主库');
+        this.returnToOutpostHub();
+        return;
+      }
+
+      this.ui.setSyncStatus('offline', '结算失败');
+      this.ui.showSettlementError(
+        `出击结算提交失败（${err?.code || 'NETWORK_ERROR'}）：${err?.message || '请检查本地服务是否运行'}`
+      );
+    } finally {
+      this.settlementInFlight = false;
+    }
+  }
+
+  async handleSettlementRetry() {
+    if (this.settlementInFlight || !this.pendingSettlementPayload) return;
+    this.settlementInFlight = true;
+    this.ui.openSettlementLoading();
+    await this._submitPendingSettlement();
+  }
+
+  returnToOutpostHub() {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.engine.stop();
+    this.ui.closeSettlementModal();
+    this.ui.setView('hub');
+    this.outpostCanvas.start();
+    if (this.catalog && this.colonyState) {
+      this.ui.renderOutpostHub(this.catalog, this.colonyState);
+    }
+  }
+
+  handleSettlementReplay() {
+    if (!this.activeSector) {
+      this.returnToOutpostHub();
+      return;
+    }
+    this.handleLaunchSector(this.activeSector.id);
+  }
+
+  handleSettlementNextSector() {
+    const nextId = this.activeSector?.next_sector_id;
+    if (!nextId) {
+      this.returnToOutpostHub();
+      return;
+    }
+    this.handleLaunchSector(nextId);
+  }
+
+  /* ========================================================================
+     Mission History Drawer & Colony Reset
+     ======================================================================== */
+
+  async refreshHistoryDrawer(sectorId = null) {
+    this.ui.setHistoryLoading(true);
+    this.ui.setHistoryError(null);
+
+    try {
+      const [stateRes, missionsRes] = await Promise.all([
+        api.getColonyState(),
+        api.getMissions({ limit: 15, sectorId }),
       ]);
-      this.ui.renderStatsSummary(summary);
-      this.ui.renderRecentSessions(sessions);
-      this.ui.setStatsError(null);
+      if (stateRes) {
+        this._applyColonyState(stateRes);
+      }
+      this.ui.renderRecentMissions(missionsRes, this.catalog);
       this.ui.setSyncStatus('ok', '已实时同步');
     } catch {
-      this.ui.setStatsError('读取历史战绩失败，请检查本地服务是否运行。');
+      this.ui.setHistoryError('读取出击记录失败，请检查本地后端服务是否运行。');
       this.ui.setSyncStatus('offline', '连接异常');
     } finally {
-      this.ui.setStatsLoading(false);
+      this.ui.setHistoryLoading(false);
     }
   }
 
-  async handleClearHistory() {
+  async handleResetColony() {
     this.sound.unlock();
     this.sound.playUiClick();
-    this.ui.setClearBusy(true);
-    this.ui.setStatsError(null);
+    this.ui.setResetBusy(true);
 
     try {
-      await this.syncManager.clearAllHistory(() => {
-        // Reset current run persisted counters so old data is never written back
-        this.engine.resetCountersKeepPlay();
-      });
-      await this.refreshStatsDrawer();
-      this.ui.showToast('历史战绩已清空，偏好设置已保留');
-    } catch {
-      this.ui.setStatsError('清空历史失败，请稍后重试。');
+      const res = await api.resetColony();
+      if (res?.colony_state) {
+        this._applyColonyState(res.colony_state);
+      }
+      this.ui.renderRecentMissions({ items: [], total: 0 }, this.catalog);
+      this.ui.closeDrawers();
+      if (this.ui.activeView === 'mission') {
+        this.returnToOutpostHub();
+      }
+      this.ui.showToast('殖民地存档已重置为初始状态（偏好设置已保留）');
+      this.ui.setSyncStatus('ok', '已重置');
+    } catch (err) {
+      this.ui.showToast(`重置存档失败：${err?.message || '请稍后重试'}`);
     } finally {
-      this.ui.setClearBusy(false);
+      this.ui.setResetBusy(false);
     }
   }
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  const app = new NeonShatterApp();
+  const app = new NeonOutpostApp();
   app.init();
 });

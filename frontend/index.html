@@ -3,38 +3,224 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Neon Shatter · 霓虹碎晶狂潮</title>
+  <title>Neon Shatter: Outpost · 霓虹碎晶外星殖民</title>
   <link rel="stylesheet" href="./styles/main.css" />
 </head>
-<body>
-  <!-- Fullscreen Midnight Neon Physics Canvas -->
-  <canvas id="game-canvas" aria-label="Neon Shatter 霓虹碎晶狂潮物理画布"></canvas>
+<body data-view="hub">
+  <!-- ======================================================================
+       VIEW 1: OUTPOST HUB (Alien Colony Overview & Meta-Progression)
+       ====================================================================== -->
+  <section id="view-hub" class="view-hub" aria-label="外星殖民地前哨站总览">
+    <canvas id="outpost-canvas" class="bg-canvas" aria-label="外星前哨站动态建筑画布"></canvas>
 
-  <!-- Lightweight Floating Glassmorphic HUD (never blocks main canvas play area) -->
-  <header class="hud-layer" aria-label="游戏状态栏">
-    <div class="hud-left">
-      <div class="glass-pill hud-wave-pill">
-        <div class="hud-wave-top">
-          <span id="hud-wave-value" class="hud-wave-value">WAVE 1</span>
-          <span id="hud-phase-badge" class="phase-badge phase-calm">铺垫期</span>
+    <div class="hub-shell">
+      <!-- Top Command Header -->
+      <header class="hub-topbar">
+        <div class="hub-brand">
+          <div class="brand-emblem" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+              <polygon points="12 2 21 8.5 17.5 21 6.5 21 3 8.5" />
+              <polygon points="12 6.5 16.5 11.5 12 17.5 7.5 11.5" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <h1 class="brand-title">NEON SHATTER</h1>
+              <span class="brand-tag">OUTPOST</span>
+            </div>
+            <span class="brand-sub">深空前哨站 · 星域采掘与殖民建设</span>
+          </div>
         </div>
-        <div class="phase-progress-track" aria-hidden="true">
-          <div id="hud-phase-progress" class="phase-progress-fill phase-calm"></div>
-        </div>
-      </div>
 
-      <div class="glass-pill hud-metrics-pill">
-        <div class="metric-cell">
-          <span class="metric-label">得分</span>
-          <span id="hud-score-value" class="metric-value">0</span>
+        <!-- Dynamic Multi-Resource Ledger + Colony Overview Pills -->
+        <div class="hub-status-strip">
+          <div id="hub-resources-bar" class="hub-resources-bar" aria-label="殖民地资源储备"></div>
+
+          <div class="glass-pill hub-kpi-pill">
+            <div class="kpi-cell">
+              <span class="kpi-label">殖民地等级</span>
+              <span id="hub-colony-level" class="kpi-value">Lv.1 / 20</span>
+            </div>
+            <div class="metric-divider" aria-hidden="true"></div>
+            <div class="kpi-cell">
+              <span class="kpi-label">星域总星数</span>
+              <span id="hub-total-stars" class="kpi-value kpi-value-gold">★ 0 / 18</span>
+            </div>
+          </div>
         </div>
-        <div class="metric-divider" aria-hidden="true"></div>
-        <div class="metric-cell">
-          <span class="metric-label">本轮击碎</span>
-          <span id="hud-shattered-value" class="metric-value metric-value-accent">0</span>
-        </div>
-      </div>
+
+        <!-- Top-Right Outpost Controls -->
+        <nav class="hud-actions" aria-label="基地操作">
+          <button id="btn-hub-history" type="button" class="glass-btn" title="查看近期出击记录与殖民地档案">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 20h16" />
+              <path d="M7 16V10" />
+              <path d="M12 16V5" />
+              <path d="M17 16v-8" />
+            </svg>
+            <span>出击记录</span>
+          </button>
+
+          <button id="btn-hub-settings" type="button" class="glass-btn" title="主题、视听偏好与存档管理">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="6" x2="20" y2="6" />
+              <circle cx="9" cy="6" r="2" />
+              <line x1="4" y1="12" x2="20" y2="12" />
+              <circle cx="15" cy="12" r="2" />
+              <line x1="4" y1="18" x2="20" y2="18" />
+              <circle cx="10" cy="18" r="2" />
+            </svg>
+            <span>设置</span>
+          </button>
+
+          <!-- Single-SVG Mute Toggle Button -->
+          <button id="btn-hub-mute" type="button" class="glass-btn js-mute-btn" title="一键切换静音" aria-pressed="false">
+            <svg class="btn-icon mute-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <g class="sound-waves">
+                <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+                <path d="M18.8 5.8a9 9 0 0 1 0 12.4" />
+              </g>
+              <g class="sound-slash">
+                <line x1="22" y1="9" x2="16" y2="15" />
+                <line x1="16" y1="9" x2="22" y2="15" />
+              </g>
+            </svg>
+            <span class="js-mute-label">音效</span>
+          </button>
+        </nav>
+      </header>
+
+      <!-- Backend Error / Loading Banner -->
+      <div id="hub-status-banner" class="hub-status-banner" hidden></div>
+
+      <!-- Main Hub Content Grid -->
+      <main class="hub-main">
+        <!-- Left Column: 6 Sector Mission Cards -->
+        <section class="hub-panel hub-sectors-panel" aria-label="星域采掘关卡">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2 class="panel-title">星域采掘航图</h2>
+              <span id="hub-sectors-progress" class="panel-pill">已通关 0 / 6</span>
+            </div>
+            <div id="hub-modifiers-strip" class="modifiers-strip" aria-label="当前殖民地战斗加成"></div>
+          </div>
+
+          <div id="hub-sectors-grid" class="sectors-grid"></div>
+        </section>
+
+        <!-- Right Column: 4 Colony Facility Upgrade Cards -->
+        <section class="hub-panel hub-facilities-panel" aria-label="外星殖民地设施建设">
+          <div class="panel-header">
+            <div class="panel-title-group">
+              <h2 class="panel-title">前哨站设施升级</h2>
+              <span id="hub-upgradeable-badge" class="panel-pill panel-pill-accent" hidden>可升级</span>
+            </div>
+            <span class="panel-hint">升级实时点亮前哨站建筑与战力</span>
+          </div>
+
+          <div id="hub-facilities-list" class="facilities-list"></div>
+        </section>
+      </main>
     </div>
+  </section>
+
+  <!-- ======================================================================
+       VIEW 2: SECTOR MISSION (Fullscreen Canvas 2D Mining Battlefield)
+       ====================================================================== -->
+  <section id="view-mission" class="view-mission" aria-label="星域采掘战场" hidden>
+    <canvas id="game-canvas" aria-label="Neon Shatter 星域采掘物理画布"></canvas>
+
+    <!-- Floating Glassmorphic Mission HUD -->
+    <header class="hud-layer" aria-label="战场状态栏">
+      <!-- Top-Left: Sector Phase & Countdown -->
+      <div class="hud-left">
+        <div class="glass-pill hud-wave-pill">
+          <div class="hud-wave-top">
+            <span id="hud-sector-title" class="hud-wave-value">S1 · 浅层碎晶带</span>
+            <span id="hud-phase-badge" class="phase-badge phase-calm">铺垫采掘</span>
+          </div>
+          <div class="hud-phase-meta">
+            <span id="hud-timer-value" class="hud-timer">00:45</span>
+            <span id="hud-orbital-badge" class="hud-orbital-pill" hidden>轨道激光 ON</span>
+          </div>
+          <div class="phase-progress-track" aria-hidden="true">
+            <div id="hud-phase-progress" class="phase-progress-fill phase-calm"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top-Center: Live Energy Quota Tank (Physical Target for Energy Orbs) -->
+      <div id="mission-energy-pill" class="glass-pill hud-energy-pill" aria-live="polite">
+        <div class="energy-head">
+          <div class="energy-primary">
+            <span class="energy-icon" aria-hidden="true">⚡</span>
+            <span id="hud-energy-current" class="energy-current">0</span>
+            <span id="hud-energy-target" class="energy-target">/ 160</span>
+            <span id="hud-fever-energy-tag" class="fever-energy-tag" hidden>+0 共振</span>
+          </div>
+          <div class="energy-sub-metrics">
+            <span>得分 <strong id="hud-score-value">0</strong></span>
+            <span>击碎 <strong id="hud-shattered-value">0</strong></span>
+          </div>
+        </div>
+
+        <div class="energy-bar-wrap">
+          <div class="energy-bar-track">
+            <div id="hud-energy-fill" class="energy-bar-fill"></div>
+          </div>
+          <div id="hud-star-markers" class="star-markers" aria-label="星级配额刻度"></div>
+        </div>
+      </div>
+
+      <!-- Top-Right Mission Actions -->
+      <nav class="hud-actions" aria-label="战场操作">
+        <button id="btn-mission-restart" type="button" class="glass-btn" title="重新开始当前星域采掘">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+          <span>重开本关</span>
+        </button>
+
+        <button id="btn-mission-retreat" type="button" class="glass-btn glass-btn-retreat" title="撤退返回基地并 100% 带回当前已采集晶能">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+            <polyline points="16 17 21 12 16 7" />
+            <line x1="21" y1="12" x2="9" y2="12" />
+          </svg>
+          <span>撤退带回</span>
+        </button>
+
+        <button id="btn-mission-settings" type="button" class="glass-btn" title="视觉与音效设置">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6" />
+            <circle cx="9" cy="6" r="2" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <circle cx="15" cy="12" r="2" />
+            <line x1="4" y1="18" x2="20" y2="18" />
+            <circle cx="10" cy="18" r="2" />
+          </svg>
+          <span>设置</span>
+        </button>
+
+        <!-- Single-SVG Mute Toggle Button -->
+        <button id="btn-mission-mute" type="button" class="glass-btn js-mute-btn" title="一键切换静音" aria-pressed="false">
+          <svg class="btn-icon mute-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <g class="sound-waves">
+              <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+              <path d="M18.8 5.8a9 9 0 0 1 0 12.4" />
+            </g>
+            <g class="sound-slash">
+              <line x1="22" y1="9" x2="16" y2="15" />
+              <line x1="16" y1="9" x2="22" y2="15" />
+            </g>
+          </svg>
+          <span class="js-mute-label">音效</span>
+        </button>
+      </nav>
+    </header>
 
     <!-- Dynamic Combo & Fever Floating Badge -->
     <div id="hud-combo-pill" class="hud-combo-pill" aria-live="polite">
@@ -49,70 +235,108 @@
       </div>
     </div>
 
-    <!-- Top-right Action Controls -->
-    <nav class="hud-actions" aria-label="快捷操作">
-      <button id="btn-new-run" type="button" class="glass-btn" title="结算当前局次并开启新一轮">
-        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-          <path d="M3 3v5h5" />
-        </svg>
-        <span>新一轮</span>
-      </button>
-
-      <button id="btn-stats" type="button" class="glass-btn" title="打开战绩看板">
-        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 20h16" />
-          <path d="M7 16V10" />
-          <path d="M12 16V5" />
-          <path d="M17 16v-8" />
-        </svg>
-        <span>战绩看板</span>
-      </button>
-
-      <button id="btn-settings" type="button" class="glass-btn" title="主题与视听设置">
-        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="4" y1="6" x2="20" y2="6" />
-          <circle cx="9" cy="6" r="2" />
-          <line x1="4" y1="12" x2="20" y2="12" />
-          <circle cx="15" cy="12" r="2" />
-          <line x1="4" y1="18" x2="20" y2="18" />
-          <circle cx="10" cy="18" r="2" />
-        </svg>
-        <span>设置</span>
-      </button>
-
-      <button id="btn-mute" type="button" class="glass-btn" title="一键切换静音" aria-pressed="false">
-        <svg id="icon-sound-on" class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-          <path d="M15.5 8.5a5 5 0 0 1 0 7" />
-          <path d="M18.8 5.8a9 9 0 0 1 0 12.4" />
-        </svg>
-        <svg id="icon-sound-off" class="btn-icon is-hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
-          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-          <line x1="22" y1="9" x2="16" y2="15" />
-          <line x1="16" y1="9" x2="22" y2="15" />
-        </svg>
-        <span id="mute-label">音效</span>
-      </button>
-    </nav>
-  </header>
-
-  <!-- Central PVZ-Style Neon Wave Warning Banner (pointer-events: none) -->
-  <div id="wave-warning-banner" class="wave-warning-banner" aria-hidden="true" role="status" aria-live="assertive">
-    <div class="wave-warning-inner">
-      <div class="wave-warning-scanline" aria-hidden="true"></div>
-      <div id="wave-warning-subtitle" class="wave-warning-subtitle">WAVE 1 · SURGE INCOMING</div>
-      <div class="wave-warning-title">⚡ 一大波晶块正在来袭！</div>
+    <!-- Central Neon Vein Surge Warning Banner -->
+    <div id="wave-warning-banner" class="wave-warning-banner" aria-hidden="true" role="status" aria-live="assertive">
+      <div class="wave-warning-inner">
+        <div class="wave-warning-scanline" aria-hidden="true"></div>
+        <div id="wave-warning-subtitle" class="wave-warning-subtitle">SECTOR 1 · VEIN SURGE INCOMING</div>
+        <div class="wave-warning-title">⚡ 一大波矿脉晶块正在来袭！</div>
+      </div>
     </div>
-  </div>
 
-  <!-- Subtle Bottom Gesture Hint -->
-  <div id="gesture-hint" class="gesture-hint" aria-hidden="true">
-    <span><strong>短按</strong> 重击 Smash</span>
-    <span class="hint-dot">·</span>
-    <span><strong>拖动</strong> 激光切割 Slash</span>
-    <span class="hint-dot">·</span>
-    <span><strong>长按松开</strong> 蓄力冲击波 Shockwave</span>
+    <!-- Subtle Bottom Gesture Hint -->
+    <div id="gesture-hint" class="gesture-hint" aria-hidden="true">
+      <span><strong>短按</strong> 重击 Smash</span>
+      <span class="hint-dot">·</span>
+      <span><strong>拖动</strong> 激光切割 Slash</span>
+      <span class="hint-dot">·</span>
+      <span><strong>长按松开</strong> 蓄力冲击波 Shockwave</span>
+      <span id="hint-orbital-sep" class="hint-dot" hidden>·</span>
+      <span id="hint-orbital-text" hidden><strong>轨道阵列</strong> 自动激光锁定</span>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       MISSION SETTLEMENT MODAL
+       ====================================================================== -->
+  <div id="settlement-modal" class="modal-overlay" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="settlement-title">
+    <div class="settlement-card">
+      <div id="settlement-loading" class="settlement-loading" hidden>
+        <div class="neon-spinner" aria-hidden="true"></div>
+        <p>正在向殖民地主库传输本局采集数据…</p>
+      </div>
+
+      <div id="settlement-error-box" class="settlement-error-box" hidden>
+        <p id="settlement-error-msg" class="settlement-error-msg"></p>
+        <div class="settlement-actions">
+          <button id="btn-settlement-retry" type="button" class="primary-neon-btn">重试结算</button>
+          <button id="btn-settlement-error-hub" type="button" class="ghost-btn">返回基地</button>
+        </div>
+      </div>
+
+      <div id="settlement-content" class="settlement-content" hidden>
+        <div class="settlement-head">
+          <span id="settlement-sector-tag" class="settlement-sector-tag">SECTOR 1 · 浅层碎晶带</span>
+          <h2 id="settlement-title" class="settlement-title">星域采掘通关！</h2>
+          <p id="settlement-subtitle" class="settlement-subtitle"></p>
+          <div id="settlement-stars" class="settlement-stars" aria-label="本局评定星级"></div>
+        </div>
+
+        <div id="settlement-unlock-banner" class="settlement-unlock-banner" hidden></div>
+
+        <div class="settlement-rewards-box">
+          <div class="reward-row">
+            <span>基础采集晶能</span>
+            <strong id="settle-base-energy">+⚡ 0</strong>
+          </div>
+          <div id="settle-fever-row" class="reward-row" hidden>
+            <span>Fever 共振加成</span>
+            <strong id="settle-fever-energy" class="text-accent">+⚡ 0</strong>
+          </div>
+          <div id="settle-first-clear-row" class="reward-row reward-row-gold" hidden>
+            <span>首次通关奖励</span>
+            <strong id="settle-first-clear-energy">+⚡ 0</strong>
+          </div>
+          <div class="reward-divider"></div>
+          <div class="reward-row reward-row-total">
+            <span>本次入账合计</span>
+            <strong id="settle-total-energy">+⚡ 0</strong>
+          </div>
+          <div class="reward-balance-row">
+            <span>当前殖民地晶能余额</span>
+            <strong id="settle-colony-balance">⚡ 0</strong>
+          </div>
+        </div>
+
+        <div class="settlement-metrics-grid">
+          <div class="settle-metric">
+            <span class="settle-metric-label">本局得分</span>
+            <span id="settle-score" class="settle-metric-val">0</span>
+          </div>
+          <div class="settle-metric">
+            <span class="settle-metric-label">击碎晶块</span>
+            <span id="settle-shattered" class="settle-metric-val">0</span>
+          </div>
+          <div class="settle-metric">
+            <span class="settle-metric-label">最高连击</span>
+            <span id="settle-combo" class="settle-metric-val">0</span>
+          </div>
+          <div class="settle-metric">
+            <span class="settle-metric-label">轨道激光击打</span>
+            <span id="settle-orbital" class="settle-metric-val">0</span>
+          </div>
+        </div>
+
+        <div class="settlement-actions">
+          <button id="btn-settle-hub" type="button" class="primary-neon-btn">
+            <span>返回基地升级</span>
+            <span id="settle-upgrade-dot" class="upgrade-dot" hidden>可升级</span>
+          </button>
+          <button id="btn-settle-replay" type="button" class="secondary-neon-btn">再次出击</button>
+          <button id="btn-settle-next" type="button" class="accent-neon-btn" hidden>前往下一星域</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Ephemeral Status Toast -->
@@ -121,14 +345,16 @@
   <!-- Drawer Backdrop -->
   <div id="drawer-backdrop" class="drawer-backdrop"></div>
 
-  <!-- Slide-over Stats Dashboard Drawer -->
-  <aside id="drawer-stats" class="drawer" aria-hidden="true" aria-label="个人解压战绩看板">
+  <!-- ======================================================================
+       SLIDE-OVER DRAWER 1: MISSION HISTORY & COLONY ARCHIVE
+       ====================================================================== -->
+  <aside id="drawer-history" class="drawer" aria-hidden="true" aria-label="近期出击记录与殖民地档案">
     <div class="drawer-header">
       <div class="drawer-title-group">
-        <h2 class="drawer-title">战绩看板</h2>
-        <span id="stats-sync-pill" class="sync-pill sync-ok">已连接本地库</span>
+        <h2 class="drawer-title">出击记录</h2>
+        <span id="history-sync-pill" class="sync-pill sync-ok">已连接本地库</span>
       </div>
-      <button id="btn-close-stats" type="button" class="icon-close-btn" aria-label="关闭战绩看板">
+      <button id="btn-close-history" type="button" class="icon-close-btn" aria-label="关闭出击记录">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -137,12 +363,12 @@
     </div>
 
     <div class="drawer-body">
-      <div id="stats-error" class="alert-banner" hidden></div>
-      <div id="stats-loading" class="loading-bar" hidden>正在同步最新战绩…</div>
+      <div id="history-error" class="alert-banner" hidden></div>
+      <div id="history-loading" class="loading-bar" hidden>正在同步出击记录…</div>
 
-      <!-- Personal Records Grid -->
+      <!-- Colony Career Overview -->
       <section class="drawer-section">
-        <h3 class="section-heading">个人纪录</h3>
+        <h3 class="section-heading">殖民地总览</h3>
         <div class="records-grid">
           <div class="record-card record-card-primary">
             <span class="record-label">累计击碎</span>
@@ -153,73 +379,42 @@
             <span id="stat-today-shattered" class="record-value">0</span>
           </div>
           <div class="record-card">
-            <span class="record-label">最高连击</span>
-            <span id="stat-best-combo" class="record-value">0</span>
+            <span class="record-label">累计出击 / 通关</span>
+            <span id="stat-missions-clears" class="record-value">0 / 0</span>
           </div>
           <div class="record-card">
-            <span class="record-label">最高波次</span>
-            <span id="stat-best-wave" class="record-value">—</span>
+            <span class="record-label">历史最高连击</span>
+            <span id="stat-best-combo" class="record-value">0</span>
           </div>
           <div class="record-card record-card-wide">
             <span class="record-label">历史最高分</span>
             <span id="stat-best-score" class="record-value">0</span>
           </div>
-          <div class="record-card">
-            <span class="record-label">累计局次</span>
-            <span id="stat-total-sessions" class="record-value">0</span>
-          </div>
-          <div class="record-card">
-            <span class="record-label">累计时长</span>
-            <span id="stat-total-duration" class="record-value">0s</span>
-          </div>
         </div>
       </section>
 
-      <!-- Crystal Breakdown -->
-      <section class="drawer-section">
-        <h3 class="section-heading">四类晶块击碎分布</h3>
-        <div id="crystal-breakdown-bars" class="breakdown-list"></div>
-      </section>
-
-      <!-- Gesture Breakdown -->
-      <section class="drawer-section">
-        <h3 class="section-heading">三种破坏手势统计</h3>
-        <div id="gesture-breakdown-bars" class="breakdown-list"></div>
-      </section>
-
-      <!-- Recent Sessions List -->
+      <!-- Sector Filter Pills & Recent Missions -->
       <section class="drawer-section">
         <div class="section-heading-row">
-          <h3 class="section-heading">近期解压局次</h3>
-          <span id="recent-sessions-count" class="section-count">0 局</span>
+          <h3 class="section-heading">近期出击战报</h3>
+          <span id="recent-missions-count" class="section-count">0 次</span>
         </div>
-        <div id="recent-sessions-empty" class="empty-state">
-          还没有保存的历史局次，击碎晶块完成一波或点击「新一轮」即可自动记录。
+        <div id="history-sector-filters" class="sector-filter-bar" role="group" aria-label="按星域筛选出击记录"></div>
+        <div id="recent-missions-empty" class="empty-state">
+          暂无出击记录，选择星域出击采掘即可自动归档。
         </div>
-        <div id="recent-sessions-list" class="sessions-list"></div>
-      </section>
-
-      <!-- Two-Step Clear History -->
-      <section class="drawer-section drawer-danger-zone">
-        <button id="btn-clear-history" type="button" class="danger-outline-btn">
-          清空历史战绩
-        </button>
-        <div id="clear-confirm-box" class="clear-confirm-box" hidden>
-          <p class="clear-confirm-text">确认清空全部历史战绩？（配色与音效偏好将保留）</p>
-          <div class="clear-confirm-actions">
-            <button id="btn-clear-confirm" type="button" class="danger-solid-btn">确认清空</button>
-            <button id="btn-clear-cancel" type="button" class="ghost-btn">取消</button>
-          </div>
-        </div>
+        <div id="recent-missions-list" class="sessions-list"></div>
       </section>
     </div>
   </aside>
 
-  <!-- Slide-over Preferences & Settings Drawer -->
-  <aside id="drawer-settings" class="drawer" aria-hidden="true" aria-label="偏好设置">
+  <!-- ======================================================================
+       SLIDE-OVER DRAWER 2: PREFERENCES, MODIFIERS & ARCHIVE RESET
+       ====================================================================== -->
+  <aside id="drawer-settings" class="drawer" aria-hidden="true" aria-label="视觉设置与殖民地存档">
     <div class="drawer-header">
       <div class="drawer-title-group">
-        <h2 class="drawer-title">视觉与手感设置</h2>
+        <h2 class="drawer-title">设置与存档</h2>
       </div>
       <button id="btn-close-settings" type="button" class="icon-close-btn" aria-label="关闭设置">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
@@ -236,14 +431,14 @@
         <div id="theme-selector-grid" class="theme-grid" role="group" aria-label="选择霓虹配色主题"></div>
       </section>
 
-      <!-- Audio & Haptics Sliders -->
+      <!-- Audio & Screen Shake Sliders -->
       <section class="drawer-section">
         <h3 class="section-heading">视听反馈</h3>
 
         <div class="setting-row">
           <div class="setting-row-text">
             <span class="setting-title">Web Audio 合成音效</span>
-            <span class="setting-desc">零素材实时生成，随连击逐级升调</span>
+            <span class="setting-desc">零素材实时生成，支持连击升调与轨道激光音</span>
           </div>
           <label class="neon-switch" aria-label="开启或关闭音效">
             <input id="toggle-sound" type="checkbox" checked />
@@ -268,25 +463,25 @@
         </div>
       </section>
 
-      <!-- Compact Reference Legend -->
+      <!-- Dynamic Combat & Gesture Legend -->
       <section class="drawer-section">
-        <h3 class="section-heading">手势与晶块图鉴</h3>
-        <div class="legend-grid">
-          <div class="legend-item">
-            <span class="legend-title">短按 · 重击砸碎</span>
-            <span class="legend-desc">3 HP 单体破甲，专克重装晶核</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-title">拖动 · 激光切割</span>
-            <span class="legend-desc">发光轨迹连切，瞬间收割轻脆晶片</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-title">长按 · 蓄力冲击波</span>
-            <span class="legend-desc">收束能量环，松手大范围清场轰飞</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-title">连锁爆破核 Nova Core</span>
-            <span class="legend-desc">1 HP 击碎即引爆 220px 多米诺连锁</span>
+        <h3 class="section-heading">当前武器与手势参数</h3>
+        <div id="settings-combat-legend" class="legend-grid"></div>
+      </section>
+
+      <!-- Two-Step Reset Colony Archive (Preserves Preferences) -->
+      <section class="drawer-section drawer-danger-zone">
+        <h3 class="section-heading">殖民地存档管理</h3>
+        <button id="btn-reset-colony" type="button" class="danger-outline-btn">
+          重置殖民地存档
+        </button>
+        <div id="reset-confirm-box" class="clear-confirm-box" hidden>
+          <p class="clear-confirm-text">
+            确认重置全部晶能、设施等级、星域进度与出击记录？（主题配色与音效偏好将 100% 保留）
+          </p>
+          <div class="clear-confirm-actions">
+            <button id="btn-reset-confirm" type="button" class="danger-solid-btn">确认重置</button>
+            <button id="btn-reset-cancel" type="button" class="ghost-btn">取消</button>
           </div>
         </div>
       </section>

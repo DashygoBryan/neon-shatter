@@ -24,6 +24,7 @@ export class SoundEngine {
     this._chargeNodes = null;
     this._lastSlashTime = 0;
     this._lastShatterTime = 0;
+    this._lastOrbCollectTime = 0;
   }
 
   _ensureContext() {
@@ -533,6 +534,136 @@ export class SoundEngine {
   playUiClick() {
     if (!this._canPlay()) return;
     this._tonePing(680, 920, 0.055, 'sine', 0.09, 0);
+  }
+
+  /**
+   * V2: High-tech orbital harvester plasma beam strike sound.
+   */
+  playOrbitalLaser(beamCount = 1) {
+    if (!this._canPlay()) return;
+    const now = this.ctx.currentTime;
+    const count = Math.max(1, Math.min(3, beamCount));
+
+    // Target lock chirp
+    this._tonePing(1320, 1760, 0.06, 'sine', 0.12, 0);
+
+    // High-energy descending orbital plasma beam zap(s)
+    for (let i = 0; i < count; i++) {
+      const start = now + 0.025 + i * 0.045;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'sawtooth';
+      const base = 1180 + i * 160;
+      osc.frequency.setValueAtTime(base, start);
+      osc.frequency.exponentialRampToValueAtTime(195, start + 0.24);
+
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(2800, start);
+      filter.frequency.exponentialRampToValueAtTime(480, start + 0.24);
+      filter.Q.setValueAtTime(2.8, start);
+
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.24 / Math.sqrt(count), start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.26);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.compressor);
+      osc.start(start);
+      osc.stop(start + 0.28);
+    }
+
+    // Sub resonance & crackle
+    this._tonePing(220, 62, 0.22, 'sine', 0.28, 0.02);
+    this._playNoiseBurst({
+      duration: 0.14,
+      filterType: 'bandpass',
+      freq: 3200,
+      q: 1.6,
+      gain: 0.16,
+      delay: 0.02,
+    });
+  }
+
+  /**
+   * V2: Delicate crystalline blip when Energy Orbs arrive at the top energy gauge.
+   */
+  playEnergyCollect(combo = 0) {
+    if (!this._canPlay()) return;
+    const now = this.ctx.currentTime;
+    if (now - this._lastOrbCollectTime < 0.065) return;
+    this._lastOrbCollectTime = now;
+
+    const pitch = Math.min(1.85, this._comboPitch(combo));
+    this._tonePing(880 * pitch, 1320 * pitch, 0.07, 'sine', 0.065, 0);
+  }
+
+  /**
+   * V2: Sci-fi colony facility construction / upgrade power-up chord.
+   */
+  playFacilityUpgrade(newLevel = 1) {
+    if (!this._canPlay()) return;
+    const boost = 1 + Math.min(5, Math.max(0, newLevel - 1)) * 0.055;
+    // Mechanical relay lock + rising warm sci-fi arpeggio
+    this._tonePing(190, 110, 0.09, 'triangle', 0.24, 0);
+    const notes = [392.0, 493.88, 587.33, 783.99, 987.77];
+    notes.forEach((freq, idx) => {
+      this._tonePing(
+        freq * boost,
+        freq * boost * 1.03,
+        0.24 + idx * 0.04,
+        idx < 2 ? 'triangle' : 'sine',
+        0.15,
+        0.04 + idx * 0.06
+      );
+    });
+    this._playNoiseBurst({
+      duration: 0.11,
+      filterType: 'highpass',
+      freq: 2600,
+      q: 1.2,
+      gain: 0.10,
+      delay: 0.03,
+    });
+  }
+
+  /**
+   * V2: Triumphant neon synth fanfare when clearing a Sector mission.
+   */
+  playMissionVictory(stars = 1) {
+    if (!this._canPlay()) return;
+    const baseNotes =
+      stars >= 3
+        ? [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98]
+        : stars === 2
+        ? [523.25, 659.25, 783.99, 1046.5, 1318.5]
+        : [523.25, 659.25, 783.99, 1046.5];
+
+    baseNotes.forEach((freq, idx) => {
+      const isLast = idx === baseNotes.length - 1;
+      this._tonePing(
+        freq,
+        freq * 1.01,
+        isLast ? 0.58 : 0.28,
+        idx % 2 === 0 ? 'triangle' : 'sine',
+        isLast ? 0.20 : 0.15,
+        idx * 0.085
+      );
+    });
+    this._tonePing(130.81, 130.81, 0.55, 'sine', 0.22, 0.05);
+  }
+
+  /**
+   * V2: Calm, reassuring synth resolve when retreating or finishing with zero-loss energy return.
+   */
+  playMissionRetreat() {
+    if (!this._canPlay()) return;
+    const notes = [440, 523.25, 659.25];
+    notes.forEach((freq, idx) => {
+      this._tonePing(freq, freq * 0.99, 0.34, 'sine', 0.13, idx * 0.09);
+    });
   }
 
   _tonePing(startFreq, endFreq, duration, type, peakGain, delay = 0, lowpassFreq = 0) {
